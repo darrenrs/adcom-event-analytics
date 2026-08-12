@@ -1,0 +1,143 @@
+# Provisional Implementation Plan
+
+Status: provisional  
+Last revised: 2026-08-11
+
+This document describes the planned Python organization and delivery order. The canonical data semantics remain in `docs/schema.md`.
+
+## Immediate capture deadline
+
+An LTE ends at `2026-08-13T15:59:00Z`, when no manual backup will be possible. Before broader migration work, implement and deploy a minimal unattended capture utility that:
+
+1. accepts the LTE GUID, anchor player ID, and scheduled capture time;
+2. waits or is invoked by a precisely configured systemd timer;
+3. requests the full `/results?offset=0&topCount=9999999&resolvePlayers=true` response;
+4. records `requestStartedAt` and `responseCompletedAt`;
+5. writes the response as gzip to a temporary `.part` file;
+6. flushes it and atomically renames it to `{lteGuid}_{responseCompletedAt:YYYYMMDDTHHMMSSZ}.json.gz`;
+7. exits successfully only after validating that the JSON contains a nonempty global ranked-entry array;
+8. emits a clear nonzero exit status and error log on failure.
+
+One successfully persisted response completes the capture. No comparison snapshot is required. The utility must be test-run on the VPS against an available leaderboard before the deadline. Database insertion is not required for this emergency milestone; the saved response will later be ingested through the normal JSON importer.
+
+## Application organization
+
+```text
+leaderboard-archiver/
+├── pyproject.toml
+├── .env.example
+├── docs/
+│   ├── schema.md
+│   └── implementation.md
+├── src/
+│   └── adcom_archive/
+│       ├── __init__.py
+│       ├── cli.py
+│       ├── config.py
+│       ├── models.py
+│       ├── database.py
+│       ├── api.py
+│       ├── artifacts.py
+│       ├── timestamps.py
+│       ├── segments.py
+│       ├── parsers/
+│       │   ├── csv_old.py
+│       │   ├── csv_new.py
+│       │   └── full_json.py
+│       ├── jobs/
+│       │   ├── import_lte.py
+│       │   ├── enrich_registration.py
+│       │   ├── reconstruct_missing.py
+│       │   └── capture_live.py
+│       ├── service/
+│       │   ├── scheduler.py
+│       │   └── capture_service.py
+│       └── sql/
+│           └── 0001_initial.sql
+└── tests/
+    └── fixtures/
+```
+
+The layout starts compact. Files should be split further only when their responsibilities genuinely become difficult to follow.
+
+### Responsibilities
+
+- `cli.py`: command definitions and presentation only; no ingestion rules.
+- `config.py`: validated environment and command-line configuration.
+- `models.py`: typed source observations and canonical records.
+- `database.py`: connections, transactions, staging, merges, and queries.
+- `api.py`: HTTP requests, response timing, and transport-level results.
+- `artifacts.py`: filenames, gzip, atomic writes, and SHA-256.
+- `timestamps.py`: UTC parsing, normalization, and formatting.
+- `segments.py`: segment sentinel normalization and parsing.
+- `parsers/`: streaming conversion of the three file schemas into canonical records.
+- `jobs/`: orchestration that combines parsers, artifacts, API operations, and database transactions.
+- `service/`: continual schedule monitoring and time-critical capture.
+
+Parsers yield bounded batches and do not build entire historical datasets in memory. The implementation does not use pandas for canonical ingestion.
+
+## Permanent and operational databases
+
+The permanent database contains the archival facts in `lte` and `lte_player`. It is backed up, copied to the VPS, and retained indefinitely.
+
+A work database is not required for initial file ingestion or the emergency capture. It becomes useful later for operations whose attempted inputs do not always create permanent participant rows, especially missing-archive candidate probes. It may also retain retry scheduling while a long enrichment job is in progress. Its contents are operational checkpoints rather than historical facts and may be discarded after the corresponding migration is verified.
+
+Known-player registration progress remains represented canonically by `lte_player.lteRegistrationProcessed`. The exact need for a general registration-retry table will be decided together with the null-registration retry policy.
+
+## Configuration shape
+
+The exact environment-variable names are not yet accepted. The eventual configuration needs values for:
+
+```dotenv
+DATABASE_PATH=/absolute/path/to/leaderboards.sqlite
+RAW_CAPTURE_DIRECTORY=/absolute/path/to/raw-captures
+API_BASE_URL=REPLACE_WITH_API_BASE_URL
+```
+
+These are conceptual placeholders until naming is settled. The schedule endpoint is the fixed path `/api/leaderboard/v3/project/adcom/leaderboards` under the configured API base URL, so it does not need its own environment variable.
+
+API rate and concurrency configuration remain undecided until the recently changed backend limits are tested. Earlier figures such as 200 requests per minute are planning examples, not defaults.
+
+## Logging
+
+Runtime logs are not canonical SQL records. They are structured application logs written to standard output/error and retained by systemd/journald or the container logging driver with an explicit size limit.
+
+The permanent SQLite database stores durable state and source provenance. The disposable work database stores retry/checkpoint state when required. Logs explain behavior and failures but are not used as the sole indication that a player or LTE was processed.
+
+Normal successful per-player requests are counted in periodic progress summaries rather than individually logged. Errors and data conflicts include the LTE GUID, player ID when applicable, operation, attempt number, HTTP status, and exception details.
+
+## Delivery stages
+
+### Stage 0: emergency live-file capture
+
+Build, test, and deploy the standalone capture path before `2026-08-13T15:59:00Z`. It may initially be invoked by a dedicated systemd timer. The same artifact and API components will later be reused by the continual service.
+
+### Stage 1: foundation
+
+Implement together:
+
+1. package, configuration, and command-line skeleton;
+2. SQLite initialization, schema versioning, and LTE schedule insertion;
+3. shared typed models, timestamp normalization, segment parsing, artifact hashing, and transaction helpers.
+
+### Stage 2: source parsers
+
+Implement together with user-specified fixtures and assertions:
+
+4. new-schema CSV parser;
+5. old-schema CSV parser;
+6. full JSON parser for both accepted and discarded custom-data modes.
+
+Each parser must support dry-run validation, bounded batches, source-specific normalization, and deterministic re-import behavior. The exact fixture cases and acceptance tests will be agreed before implementation.
+
+### Stage 3 and later
+
+The order after parser validation remains intentionally open. Expected later work includes local full migration, registration enrichment, missing-archive reconstruction, continual schedule-driven capture, deployment hardening, and systemd supervision.
+
+## Decisions still required before later stages
+
+1. Measured request-rate and concurrency limits.
+2. Terminal handling of successful registration responses containing `data: null`.
+3. Candidate and retry checkpoint schema in the operational work database.
+4. Whether source replacement is ever needed after initial migration.
+5. User-specified parser fixtures and expected validation results.

@@ -1,0 +1,17 @@
+[Unit]
+Description=Capture one AdCom LTE leaderboard
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=120
+StartLimitBurst=3
+
+[Service]
+Type=exec
+User=REPLACE_WITH_VPS_USER
+WorkingDirectory=/opt/adcom-leaderboard-archiver
+EnvironmentFile=/etc/adcom-stage0-capture.env
+ExecStart=/opt/adcom-leaderboard-archiver/.venv/bin/adcom-archive capture-file --lte-guid ${LTE_GUID} --player-id ${PLAYER_ID} --api-base-url ${ADCOM_API_BASE_URL} --output-directory ${RAW_CAPTURE_DIRECTORY} --retry-until ${RETRY_UNTIL} --timeout-seconds 30 --retry-delay-seconds 3
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true

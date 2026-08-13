@@ -1,0 +1,12 @@
+[Unit]
+Description=Run the August 13 AdCom LTE capture
+
+[Timer]
+OnCalendar=2026-08-13 15:59:00 UTC
+AccuracySec=1s
+Persistent=true
+Unit=adcom-stage0-capture.service
+
+[Install]
+WantedBy=timers.target
+

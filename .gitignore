@@ -1,3 +1,12 @@
 .venv/
 exported_data/
 investigation/
+build/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.env
+.env.*
+!.env.example
+deploy/systemd/*.env
+!deploy/systemd/*.env.example

@@ -12,11 +12,12 @@ An LTE ends at `2026-08-13T15:59:00Z`, when no manual backup will be possible. B
 1. accepts the LTE GUID, anchor player ID, and scheduled capture time;
 2. waits or is invoked by a precisely configured systemd timer;
 3. requests the full `/results?offset=0&topCount=9999999&resolvePlayers=true` response;
-4. records `requestStartedAt` and `responseCompletedAt`;
-5. writes the response as gzip to a temporary `.part` file;
-6. flushes it and atomically renames it to `{lteGuid}_{responseCompletedAt:YYYYMMDDTHHMMSSZ}.json.gz`;
-7. exits successfully only after validating that the JSON contains a nonempty global ranked-entry array;
-8. emits a clear nonzero exit status and error log on failure.
+4. authenticates with the `_token` HTTP header sourced from a protected environment variable;
+5. records `requestStartedAt` and `responseCompletedAt`;
+6. writes the response as gzip to a temporary `.part` file;
+7. flushes it and atomically renames it to `{lteGuid}_{responseCompletedAt:YYYYMMDDTHHMMSSZ}.json.gz`;
+8. exits successfully only after validating that the JSON contains a nonempty global ranked-entry array;
+9. emits a clear nonzero exit status and error log on failure.
 
 One successfully persisted response completes the capture. No comparison snapshot is required. The utility must be test-run on the VPS against an available leaderboard before the deadline. Database insertion is not required for this emergency milestone; the saved response will later be ingested through the normal JSON importer.
 

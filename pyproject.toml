@@ -1,0 +1,17 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "adcom-leaderboard-archiver"
+version = "0.0.1"
+description = "AdVenture Communist leaderboard capture and archive tools"
+requires-python = ">=3.12"
+dependencies = []
+
+[project.scripts]
+adcom-archive = "adcom_archive.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+

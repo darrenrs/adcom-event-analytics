@@ -729,7 +729,7 @@ Live captures are stored directly in that directory without year/month or per-LT
 For example:
 
 ```text
-43d037a1-2949-4bfe-866a-edf2fd479059_20260811T160009Z.json.gz
+LTE_GUID_20260811T160009Z.json.gz
 ```
 
 Only one successful live response is retained for an LTE. A temporary `.part` file may exist while it is being written, but it is atomically renamed to the final filename only after the complete response is safely flushed. The exact final artifact path and SHA-256 are stored in `lte`. An imported historical path is provenance and is not guaranteed to exist on another machine after the database is moved. API credentials must never appear in filenames, database fields, or logs.

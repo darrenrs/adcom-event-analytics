@@ -4,19 +4,21 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import sys
-from datetime import datetime
 from pathlib import Path
-from typing import Sequence
+from typing import Any, Sequence
 
-from adcom_archive.capture import (
-    CaptureError,
-    build_results_url,
-    capture_with_retries,
-    emit_log,
-    format_timestamp_for_log,
+from adcom_archive.api import ApiError, build_results_url, fetch_schedule
+from adcom_archive.capture import CaptureError, capture_with_retries, emit_log
+from adcom_archive.config import ConfigError, load_config
+from adcom_archive.database import (
+    DatabaseError,
+    check_database,
+    connect_database,
+    initialize_database,
 )
+from adcom_archive.schedule import ScheduleError, parse_schedule_response, sync_schedule
+from adcom_archive.timestamps import format_timestamp, parse_timestamp
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -28,24 +30,36 @@ def build_parser() -> argparse.ArgumentParser:
         help="capture one full leaderboard response to a gzip JSON artifact",
     )
     capture_parser.add_argument("--lte-guid", required=True)
-    capture_parser.add_argument("--player-id", required=True)
-    capture_parser.add_argument("--output-directory", type=Path, required=True)
-    capture_parser.add_argument(
-        "--api-base-url",
-        default=os.environ.get("ADCOM_API_BASE_URL"),
-        help="API origin; defaults to ADCOM_API_BASE_URL",
-    )
-    capture_parser.add_argument("--timeout-seconds", type=float, default=60.0)
+    capture_parser.add_argument("--output-directory", type=Path)
     capture_parser.add_argument(
         "--retry-until",
-        type=_parse_utc_timestamp,
+        type=_parse_cli_timestamp,
         help="do not start another attempt at or after this UTC timestamp",
     )
-    capture_parser.add_argument("--retry-delay-seconds", type=float, default=3.0)
     capture_parser.add_argument(
         "--print-url",
         action="store_true",
-        help="print the exact request URL and exit without making a request",
+        help="print candidate request URLs and exit without making a request",
+    )
+
+    subparsers.add_parser("db-init", help="initialize or migrate the archive database")
+
+    check_parser = subparsers.add_parser(
+        "db-check", help="check archive database structure and integrity"
+    )
+    check_parser.add_argument(
+        "--verify-artifacts",
+        action="store_true",
+        help="also verify every completed LTE artifact against its SHA-256",
+    )
+
+    schedule_parser = subparsers.add_parser(
+        "sync-schedule", help="insert and update LTE schedule records"
+    )
+    schedule_parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="report schedule changes without writing them",
     )
     return parser
 
@@ -53,89 +67,138 @@ def build_parser() -> argparse.ArgumentParser:
 def main(arguments: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(arguments)
-
-    if args.command == "capture-file":
-        return _capture_file(args)
-    parser.error(f"unsupported command: {args.command}")
-    return 2
+    handlers = {
+        "capture-file": _capture_file,
+        "db-init": _db_init,
+        "db-check": _db_check,
+        "sync-schedule": _sync_schedule,
+    }
+    try:
+        return handlers[args.command](args)
+    except ConfigError as exc:
+        emit_log("configuration_failed", str(exc))
+        return 2
+    except (ApiError, CaptureError, DatabaseError, ScheduleError, OSError, ValueError) as exc:
+        emit_log(f"{args.command.replace('-', '_')}_failed", f"{type(exc).__name__}: {exc}")
+        return 1
 
 
 def _capture_file(args: argparse.Namespace) -> int:
-    if not args.api_base_url:
-        emit_log(
-            "capture_failed",
-            "--api-base-url or ADCOM_API_BASE_URL is required",
-        )
-        return 2
-
-    request_url = build_results_url(
-        args.lte_guid,
-        args.player_id,
-        args.api_base_url,
-    )
+    config = load_config()
+    api_base_url = config.api_base_url()
+    player_ids = config.anchor_player_ids()
     if args.print_url:
-        print(request_url)
+        for index, player_id in enumerate(player_ids, 1):
+            print(
+                f"anchor[{index}]="
+                + build_results_url(api_base_url, args.lte_guid, player_id)
+            )
         return 0
 
-    api_token = os.environ.get("ADCOM_API_TOKEN")
-    if not api_token:
-        emit_log(
-            "capture_failed",
-            "ADCOM_API_TOKEN is required for a real capture",
-        )
-        return 2
-
-    emit_log("capture_start", f"url={request_url}", error=False)
-    try:
-        result = capture_with_retries(
-            lte_guid=args.lte_guid,
-            player_id=args.player_id,
-            api_token=api_token,
-            output_directory=args.output_directory,
-            api_base_url=args.api_base_url,
-            timeout_seconds=args.timeout_seconds,
-            retry_until=args.retry_until,
-            retry_delay_seconds=args.retry_delay_seconds,
-            log=emit_log,
-        )
-    except (CaptureError, OSError, ValueError) as exc:
-        emit_log("capture_failed", f"{type(exc).__name__}: {exc}")
-        return 1
-
-    print(
-        json.dumps(
-            {
-                "event": "capture_already_exists"
+    output_directory = args.output_directory or config.raw_capture_directory()
+    result = capture_with_retries(
+        lte_guid=args.lte_guid,
+        player_ids=player_ids,
+        api_token=config.api_token(),
+        output_directory=output_directory,
+        api_base_url=api_base_url,
+        timeout_seconds=config.api_timeout_seconds(),
+        retry_until=args.retry_until,
+        retry_delay_seconds=config.capture_retry_delay_seconds(),
+        log=emit_log,
+    )
+    _print_json(
+        {
+            "event": (
+                "capture_already_exists"
                 if result.already_existed
-                else "capture_complete",
-                "artifactPath": str(result.artifact_path),
-                "requestUrl": result.request_url,
-                "requestStartedAt": format_timestamp_for_log(
-                    result.request_started_at
-                ),
-                "responseCompletedAt": format_timestamp_for_log(
-                    result.response_completed_at
-                ),
-                "playerCount": result.player_count,
-                "sha256": result.sha256,
-            },
-            separators=(",", ":"),
-            sort_keys=True,
-        ),
-        flush=True,
+                else "capture_complete"
+            ),
+            "artifactPath": str(result.artifact_path),
+            "requestUrl": result.request_url,
+            "requestStartedAt": format_timestamp(result.request_started_at),
+            "responseCompletedAt": format_timestamp(result.response_completed_at),
+            "playerCount": result.player_count,
+            "sha256": result.sha256,
+        }
     )
     return 0
 
 
-def _parse_utc_timestamp(value: str) -> datetime:
-    normalized = value[:-1] + "+00:00" if value.endswith("Z") else value
+def _db_init(args: argparse.Namespace) -> int:
+    config = load_config()
+    result = initialize_database(config.database_path())
+    _print_json(
+        {
+            "event": "db_init_complete",
+            "databasePath": str(result.database_path),
+            "created": result.created,
+            "appliedMigrations": list(result.applied_versions),
+        }
+    )
+    return 0
+
+
+def _db_check(args: argparse.Namespace) -> int:
+    config = load_config()
+    result = check_database(
+        config.database_path(), verify_artifacts=args.verify_artifacts
+    )
+    _print_json(
+        {
+            "event": "db_check_complete",
+            "databasePath": str(result.database_path),
+            "migrationVersion": result.migration_version,
+            "artifactsChecked": result.artifacts_checked,
+        }
+    )
+    return 0
+
+
+def _sync_schedule(args: argparse.Namespace) -> int:
+    config = load_config()
+    database_path = config.database_path()
+    check_database(database_path, verify_artifacts=False)
+    payload = fetch_schedule(
+        api_base_url=config.api_base_url(),
+        api_token=config.api_token(),
+        timeout_seconds=config.api_timeout_seconds(),
+    )
+    records = parse_schedule_response(payload)
+    connection = connect_database(database_path)
     try:
-        parsed = datetime.fromisoformat(normalized)
+        result = sync_schedule(connection, records, dry_run=args.dry_run)
+    finally:
+        connection.close()
+    _print_json(
+        {
+            "event": "schedule_sync_complete",
+            "dryRun": result.dry_run,
+            "inserted": result.inserted,
+            "updated": result.updated,
+            "unchanged": result.unchanged,
+            "changes": [
+                {
+                    "action": change.action,
+                    "lteGuid": change.lte_guid,
+                    "changedFields": list(change.changed_fields),
+                }
+                for change in result.changes
+            ],
+        }
+    )
+    return 0
+
+
+def _parse_cli_timestamp(value: str):
+    try:
+        return parse_timestamp(value)
     except ValueError as exc:
-        raise argparse.ArgumentTypeError(f"invalid timestamp: {value}") from exc
-    if parsed.tzinfo is None:
-        raise argparse.ArgumentTypeError("timestamp must include a UTC offset or Z")
-    return parsed
+        raise argparse.ArgumentTypeError(str(exc)) from exc
+
+
+def _print_json(value: dict[str, Any]) -> None:
+    print(json.dumps(value, separators=(",", ":"), sort_keys=True), flush=True)
 
 
 if __name__ == "__main__":

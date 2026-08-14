@@ -1,0 +1,103 @@
+{
+  "project": "adcom",
+  "status": "ok",
+  "error": null,
+  "resultMap": null,
+  "data": [
+    {
+      "instance": {
+        "guid": "TEST-PAST-LTE",
+        "definition": {
+          "guid": "TEST-PAST-LTE",
+          "name": "past",
+          "project": "adcom",
+          "segmentDefinition": {
+            "name": "userdefined_limitedentries",
+            "configuration": {
+              "MAX_ENTRIES": "25",
+              "SEGMENT_PREFIX": "past"
+            }
+          },
+          "requirements": [
+            {
+              "dateFrom": "2026-01-01T16:00:00Z",
+              "dateTo": "2026-01-05T15:59:00Z",
+              "not": false,
+              "name": "date"
+            }
+          ]
+        },
+        "status": {
+          "guid": "TEST-PAST-LTE",
+          "currentStatus": "Archived"
+        }
+      },
+      "runtimeStatus": {"active": false}
+    },
+    {
+      "instance": {
+        "guid": "TEST-ACTIVE-LTE",
+        "definition": {
+          "guid": "TEST-ACTIVE-LTE",
+          "name": "active",
+          "project": "adcom",
+          "segmentDefinition": {
+            "name": "userdefined_limitedentries",
+            "configuration": {"SEGMENT_PREFIX": "active"}
+          },
+          "requirements": [
+            {
+              "dateFrom": "2026-08-10T10:00:00-06:00",
+              "dateTo": "2026-08-13T15:59:00Z",
+              "not": false,
+              "name": "date"
+            }
+          ]
+        },
+        "status": {
+          "guid": "TEST-ACTIVE-LTE",
+          "currentStatus": "Enabled"
+        }
+      },
+      "runtimeStatus": {"active": true}
+    },
+    {
+      "instance": {
+        "guid": "TEST-FUTURE-LTE",
+        "definition": {
+          "guid": "TEST-FUTURE-LTE",
+          "name": "future",
+          "project": "adcom",
+          "segmentDefinition": {
+            "name": "userdefined_limitedentries",
+            "configuration": {"SEGMENT_PREFIX": "future"}
+          },
+          "requirements": [
+            {
+              "dateFrom": "2026-09-01T16:00:00Z",
+              "dateTo": "2026-09-04T15:59:00Z",
+              "not": false,
+              "name": "date"
+            }
+          ]
+        },
+        "status": {
+          "guid": "TEST-FUTURE-LTE",
+          "currentStatus": "Enabled"
+        }
+      },
+      "runtimeStatus": {"active": false}
+    },
+    {
+      "instance": {
+        "guid": "TEST-OTHER-PROJECT",
+        "definition": {
+          "guid": "TEST-OTHER-PROJECT",
+          "name": "ignored",
+          "project": "another-project"
+        },
+        "status": {"guid": "TEST-OTHER-PROJECT"}
+      }
+    }
+  ]
+}

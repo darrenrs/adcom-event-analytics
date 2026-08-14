@@ -1,7 +1,7 @@
 # Provisional Implementation Plan
 
-Status: provisional  
-Last revised: 2026-08-11
+Status: Stage 1 implemented
+Last revised: 2026-08-12
 
 This document describes the planned Python organization and delivery order. The canonical data semantics remain in `docs/schema.md`.
 
@@ -77,6 +77,11 @@ The layout starts compact. Files should be split further only when their respons
 
 Parsers yield bounded batches and do not build entire historical datasets in memory. The implementation does not use pandas for canonical ingestion.
 
+Full-response ingestion accepts both plain UTF-8 `.json` and gzip-wrapped
+`.json.gz` inputs through the same parser. Live captures remain gzip-compressed;
+the database hashes the exact stored artifact rather than a recompressed or
+canonicalized representation.
+
 ## Permanent and operational databases
 
 The permanent database contains the archival facts in `lte` and `lte_player`. It is backed up, copied to the VPS, and retained indefinitely.
@@ -87,15 +92,20 @@ Known-player registration progress remains represented canonically by `lte_playe
 
 ## Configuration shape
 
-The exact environment-variable names are not yet accepted. The eventual configuration needs values for:
+The application loads `.env` from the current project directory. Stable
+installation configuration uses:
 
 ```dotenv
-DATABASE_PATH=/absolute/path/to/leaderboards.sqlite
-RAW_CAPTURE_DIRECTORY=/absolute/path/to/raw-captures
-API_BASE_URL=REPLACE_WITH_API_BASE_URL
+ADCOM_DATABASE_PATH=/absolute/path/to/leaderboards.sqlite
+ADCOM_RAW_CAPTURE_DIRECTORY=/absolute/path/to/raw-captures
+ADCOM_API_BASE_URL=REPLACE_WITH_API_BASE_URL
+ADCOM_API_TOKEN=REPLACE_WITH_API_TOKEN
+ADCOM_API_TIMEOUT_SECONDS=30
+ADCOM_ANCHOR_PLAYER_IDS=REPLACE_WITH_FIRST_PLAYER_ID,REPLACE_WITH_SECOND_PLAYER_ID
+ADCOM_CAPTURE_RETRY_DELAY_SECONDS=3
 ```
 
-These are conceptual placeholders until naming is settled. The schedule endpoint is the fixed path `/api/leaderboard/v3/project/adcom/leaderboards` under the configured API base URL, so it does not need its own environment variable.
+The schedule endpoint is the fixed path `/api/leaderboard/v3/project/adcom/leaderboards` under the configured API base URL. API origins, tokens, timeouts, retry delays, and anchor IDs are not command-line parameters. `capture-file --output-directory` is the intentional override for one-off artifacts.
 
 API rate and concurrency configuration remain undecided until the recently changed backend limits are tested. Earlier figures such as 200 requests per minute are planning examples, not defaults.
 
@@ -115,7 +125,7 @@ Build, test, and deploy the standalone capture path before `2026-08-13T15:59:00Z
 
 ### Stage 1: foundation
 
-Implement together:
+Implemented together:
 
 1. package, configuration, and command-line skeleton;
 2. SQLite initialization, schema versioning, and LTE schedule insertion;
@@ -141,4 +151,4 @@ The order after parser validation remains intentionally open. Expected later wor
 2. Terminal handling of successful registration responses containing `data: null`.
 3. Candidate and retry checkpoint schema in the operational work database.
 4. Whether source replacement is ever needed after initial migration.
-5. User-specified parser fixtures and expected validation results.
+5. User-specified Stage 2 parser fixtures and expected validation results.

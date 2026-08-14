@@ -1,0 +1,69 @@
+from __future__ import annotations
+
+import io
+import json
+import unittest
+
+from adcom_archive.api import ApiError, fetch_schedule
+
+
+API_BASE_URL = "https" + "://api.invalid"
+
+
+class FakeResponse(io.BytesIO):
+    def __init__(self, data: bytes, status: int = 200):
+        super().__init__(data)
+        self.status = status
+
+    def __enter__(self) -> "FakeResponse":
+        return self
+
+    def __exit__(self, *args: object) -> None:
+        self.close()
+
+
+class ApiTests(unittest.TestCase):
+    def test_schedule_request_uses_exact_path_header_and_timeout(self) -> None:
+        requests = []
+        payload = {"project": "adcom", "status": "ok", "data": []}
+
+        def opener(request: object, timeout: float) -> FakeResponse:
+            requests.append((request, timeout))
+            return FakeResponse(json.dumps(payload).encode("utf-8"))
+
+        self.assertEqual(
+            fetch_schedule(
+                api_base_url=API_BASE_URL,
+                api_token="fixture-auth-value",
+                timeout_seconds=17,
+                opener=opener,
+            ),
+            payload,
+        )
+        request, timeout = requests[0]
+        self.assertEqual(
+            request.full_url,
+            API_BASE_URL
+            + "/api/leaderboard/v3/project/adcom/leaderboards",
+        )
+        self.assertEqual(request.get_header("_token"), "fixture-auth-value")
+        self.assertEqual(timeout, 17)
+
+    def test_schedule_rejects_non_200_and_invalid_json(self) -> None:
+        for response, message in (
+            (FakeResponse(b"", status=503), "HTTP 503"),
+            (FakeResponse(b"not-json"), "not valid JSON"),
+        ):
+            with self.subTest(message=message), self.assertRaisesRegex(
+                ApiError, message
+            ):
+                fetch_schedule(
+                    api_base_url=API_BASE_URL,
+                    api_token="fixture-auth-value",
+                    timeout_seconds=17,
+                    opener=lambda request, timeout, response=response: response,
+                )
+
+
+if __name__ == "__main__":
+    unittest.main()

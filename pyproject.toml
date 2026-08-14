@@ -15,3 +15,5 @@ adcom-archive = "adcom_archive.cli:main"
 [tool.setuptools.packages.find]
 where = ["src"]
 
+[tool.setuptools.package-data]
+adcom_archive = ["sql/*.sql"]

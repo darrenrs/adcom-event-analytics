@@ -1,7 +1,7 @@
 # Provisional SQLite Schema and Ingestion Specification
 
-Status: provisional  
-Last revised: 2026-08-11
+Status: Stage 1 schema implemented; ingestion rules remain provisional
+Last revised: 2026-08-12
 
 This document is the current source of truth for the leaderboard archive schema and ingestion behavior. It is intentionally versioned with the application because the schema is still expected to change.
 
@@ -58,6 +58,7 @@ It does not return global position, player count, segment position, or resolved 
 
 | Method | Fast process | Enrichment | Custom data accepted |
 |---|---|---|---:|
+| `unused` | Not applicable | Not applicable | Not applicable |
 | `csvOldSchema` | Import old CSV | Registration request for every imported player | No |
 | `csvNewSchema` | Import new CSV | Not applicable | No |
 | `missingArchived` | Not applicable | Results request for each non-skipped candidate; registration request for positive matches | No |
@@ -68,6 +69,7 @@ It does not return global position, player count, segment position, or resolved 
 
 Important endpoint rules:
 
+- `unused` identifies a scheduled event for which the game never used a leaderboard. It has no artifact, processing state, enrichment state, or player rows.
 - `csvNewSchema` makes no per-player API requests.
 - `csvOldSchema`, both JSON-import methods, and both live methods do not make individual `/results` requests. The participants and global results are already known. They request only LTE registration data.
 - `missingArchived` requests `/results` for each eligible candidate. It requests LTE registration only when `/results` finds a positive archived entry.
@@ -76,7 +78,7 @@ Important endpoint rules:
 
 Imported JSON defaults to `apiJsonIngestDelayed`. Selecting `apiJsonIngest` requires an explicit command-line option asserting that the file contains an on-time capture.
 
-The command-line form is `--capture-timing on-time`; omitting it defaults to delayed handling. A scheduled future LTE may have a null `ingestMethod`. The method becomes non-null only when a source is selected or a live response is classified.
+The command-line form is `--capture-timing on-time`; omitting it defaults to delayed handling. A null `ingestMethod` means the LTE has not yet been classified. Known schedule entries that never used a leaderboard are explicitly classified as `unused`.
 
 For a newly captured response:
 
@@ -89,13 +91,17 @@ Classification uses `responseCompletedAt`, not the request-start time or later d
 
 ## Timestamp format
 
-All timestamps are UTC RFC 3339 text with `T`, a fixed seven-digit fractional component, and `Z`:
+All timestamps are UTC RFC 3339 text with `T`, ordinary six-digit Python
+microsecond precision, and `Z`:
 
 ```text
-2026-08-11T16:00:32.5757962Z
+2026-08-11T16:00:32.575796Z
 ```
 
-Inputs with less precision are right-padded with zeros. Application code validates and normalizes timestamps before insertion. Fixed formatting makes lexicographic SQLite comparison match chronological order.
+Application code parses timestamps with Python `datetime`, converts them to UTC,
+and serializes fixed microseconds. Backend precision beyond Python microseconds
+is not specially preserved. Fixed formatting makes lexicographic SQLite
+comparison match chronological order.
 
 ## Canonical schema
 
@@ -113,6 +119,7 @@ CREATE TABLE lte (
     ingestMethod TEXT
         CHECK (
             ingestMethod IN (
+                'unused',
                 'csvOldSchema',
                 'csvNewSchema',
                 'missingArchived',
@@ -153,7 +160,10 @@ CREATE TABLE lte (
     ),
 
     CHECK (
-        ingestFileSha256 IS NULL OR length(ingestFileSha256) = 64
+        ingestFileSha256 IS NULL OR (
+            length(ingestFileSha256) = 64
+            AND ingestFileSha256 NOT GLOB '*[^0-9a-f]*'
+        )
     ),
 
     CHECK (
@@ -161,18 +171,28 @@ CREATE TABLE lte (
             ingestProcessStatus IS NULL
             AND ingestProcessDateStart IS NULL
             AND ingestProcessDateFinish IS NULL
+            AND ingestProcessLastError IS NULL
         )
         OR
         (
             ingestProcessStatus = 'inProgress'
             AND ingestProcessDateStart IS NOT NULL
             AND ingestProcessDateFinish IS NULL
+            AND ingestProcessLastError IS NULL
         )
         OR
         (
-            ingestProcessStatus IN ('error', 'complete')
+            ingestProcessStatus = 'error'
             AND ingestProcessDateStart IS NOT NULL
             AND ingestProcessDateFinish IS NOT NULL
+            AND ingestProcessLastError IS NOT NULL
+        )
+        OR
+        (
+            ingestProcessStatus = 'complete'
+            AND ingestProcessDateStart IS NOT NULL
+            AND ingestProcessDateFinish IS NOT NULL
+            AND ingestProcessLastError IS NULL
         )
     ),
 
@@ -181,18 +201,28 @@ CREATE TABLE lte (
             ingestEnrichmentStatus IS NULL
             AND ingestEnrichmentDateStart IS NULL
             AND ingestEnrichmentDateFinish IS NULL
+            AND ingestEnrichmentLastError IS NULL
         )
         OR
         (
             ingestEnrichmentStatus = 'inProgress'
             AND ingestEnrichmentDateStart IS NOT NULL
             AND ingestEnrichmentDateFinish IS NULL
+            AND ingestEnrichmentLastError IS NULL
         )
         OR
         (
-            ingestEnrichmentStatus IN ('error', 'complete')
+            ingestEnrichmentStatus = 'error'
             AND ingestEnrichmentDateStart IS NOT NULL
             AND ingestEnrichmentDateFinish IS NOT NULL
+            AND ingestEnrichmentLastError IS NOT NULL
+        )
+        OR
+        (
+            ingestEnrichmentStatus = 'complete'
+            AND ingestEnrichmentDateStart IS NOT NULL
+            AND ingestEnrichmentDateFinish IS NOT NULL
+            AND ingestEnrichmentLastError IS NULL
         )
     ),
 
@@ -206,6 +236,23 @@ CREATE TABLE lte (
             AND ingestProcessLastError IS NULL
             AND ingestFilePath IS NULL
             AND ingestFileSha256 IS NULL
+        )
+    ),
+
+    -- unused is a terminal classification with no ingestion work or artifact.
+    CHECK (
+        ingestMethod != 'unused'
+        OR (
+            ingestFilePath IS NULL
+            AND ingestFileSha256 IS NULL
+            AND ingestProcessStatus IS NULL
+            AND ingestProcessDateStart IS NULL
+            AND ingestProcessDateFinish IS NULL
+            AND ingestProcessLastError IS NULL
+            AND ingestEnrichmentStatus IS NULL
+            AND ingestEnrichmentDateStart IS NULL
+            AND ingestEnrichmentDateFinish IS NULL
+            AND ingestEnrichmentLastError IS NULL
         )
     ),
 
@@ -240,7 +287,7 @@ CREATE TABLE lte (
 | `lteName` | Schedule name used as the segment-ID prefix, such as `crusade` |
 | `lteDateFrom` | Scheduled LTE start |
 | `lteDateTo` | Scheduled LTE end |
-| `ingestMethod` | Exact scenario and pipeline assigned to this LTE; null while a scheduled LTE has not yet been captured or assigned a historical source |
+| `ingestMethod` | Exact classification or pipeline assigned to this LTE; null while the LTE remains unclassified |
 | `ingestFilePath` | Absolute path of the selected imported or captured artifact |
 | `ingestFileSha256` | Lowercase SHA-256 of the exact artifact processed |
 | `ingestProcessStatus` | State of the fast file/API capture and import phase |
@@ -261,7 +308,9 @@ Status rules:
 - A service restart resumes an `inProgress` phase without replacing its original start.
 - Explicitly retrying an `error` phase starts a new run, replaces its start, clears its finish, and clears its last error. Detailed previous attempts remain in structured logs.
 
-`ingestFilePath` and `ingestFileSha256` are eventually required for every completed fast process, including `apiLive` and `apiLiveDelayed`. They remain null for `missingArchived`, which has no single full-board artifact.
+`ingestFilePath` and `ingestFileSha256` are eventually required for every completed fast process, including `apiLive` and `apiLiveDelayed`. They remain null for `unused` and `missingArchived`, neither of which has a full-board artifact.
+
+Database triggers prevent assigning `unused` to an LTE that already has player rows and prevent inserting or moving player rows into an unused LTE.
 
 #### LTE key policy
 
@@ -450,7 +499,11 @@ segmentCategory: SPEND_100_TO_500
 segmentNumber:   20
 ```
 
-For `crusade:0`, category is null and number is zero. Sentinel strings such as `NO DIVISION` and `NONE` normalize to a null segment ID. If the LTE-name prefix or numeric suffix is invalid, raw `segmentId` is preserved, parsed fields are null, and validation emits a warning.
+For `crusade:0`, category is null and number is zero. Sentinel strings such as
+`NO DIVISION` and `NONE` normalize to a null segment ID. Any other raw segment
+ID is preserved. The final suffix is stored when it is a nonnegative integer;
+otherwise the number is null. Category is populated only when the LTE-name
+prefix is recognized. Unexpected forms do not reject ingestion.
 
 ### Computed segment position
 
@@ -527,6 +580,14 @@ lteRegistrationObservedAt      <- NULL
 Enrichment requests LTE registration for every imported player. The source is classified as near-complete because the old collector could omit players; 242 omissions are currently detectable.
 
 ### Imported or live full JSON
+
+The JSON ingestion pipeline accepts both plain UTF-8 `.json` and gzip-wrapped
+`.json.gz` artifacts. Compression is only a storage container: both forms feed
+the same response parser and validation rules. Provenance and idempotency use
+the SHA-256 of the exact stored file bytes, while comparisons between differently
+compressed copies use their parsed JSON content. Application-generated live
+captures remain gzip-compressed in `raw-captures`; historical/manual JSON may
+use either supported form.
 
 The ranked-entry array is the authoritative participant population. Resolved players are left-joined by `playerId`; an inner join must never discard a ranked player whose playermeta is sparse or missing.
 
@@ -698,7 +759,7 @@ Before committing an LTE:
 - supplied player counts agree within the source;
 - old CSV `playerCount` remains null rather than being fabricated;
 - all imported one-based positions are converted to zero-based;
-- segment parsing either succeeds or emits a warning while preserving raw ID;
+- raw segment IDs are preserved and optional parsed fields follow the permissive segment rules;
 - rejected custom data fields are null;
 - file hash and path identify the exact artifact;
 - all timestamps parse and normalize as UTC.
@@ -717,7 +778,7 @@ Per-LTE validation reports should include row counts, position gaps, null player
 The live response directory will be configured through `.env`, for example:
 
 ```dotenv
-RAW_CAPTURE_DIRECTORY=/absolute/path/to/raw-leaderboards
+ADCOM_RAW_CAPTURE_DIRECTORY=/absolute/path/to/raw-leaderboards
 ```
 
 Live captures are stored directly in that directory without year/month or per-LTE subdirectories. The filename is:

@@ -1,0 +1,339 @@
+from __future__ import annotations
+
+import sqlite3
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from adcom_archive.artifacts import sha256_file
+from adcom_archive.database import (
+    DatabaseError,
+    check_database,
+    connect_database,
+    initialize_database,
+    migrations,
+)
+
+
+class DatabaseTests(unittest.TestCase):
+    def test_initialization_is_idempotent_and_database_is_healthy(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            path = Path(temporary_directory) / "archive.sqlite"
+            first = initialize_database(path)
+            second = initialize_database(path)
+            checked = check_database(path, verify_artifacts=False)
+
+            self.assertTrue(first.created)
+            self.assertEqual(first.applied_versions, (1, 2))
+            self.assertFalse(second.created)
+            self.assertEqual(second.applied_versions, ())
+            self.assertEqual(checked.migration_version, 2)
+
+            connection = connect_database(path)
+            try:
+                self.assertEqual(connection.execute("PRAGMA foreign_keys").fetchone()[0], 1)
+                self.assertEqual(connection.execute("PRAGMA journal_mode").fetchone()[0], "wal")
+                self.assertEqual(connection.execute("PRAGMA synchronous").fetchone()[0], 2)
+                self.assertEqual(connection.execute("PRAGMA busy_timeout").fetchone()[0], 5000)
+            finally:
+                connection.close()
+
+    def test_parent_directory_must_exist(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            path = Path(temporary_directory) / "missing" / "archive.sqlite"
+            with self.assertRaisesRegex(DatabaseError, "parent directory"):
+                initialize_database(path)
+
+    def test_unrecognized_database_is_refused(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            path = Path(temporary_directory) / "archive.sqlite"
+            connection = sqlite3.connect(path)
+            connection.execute("CREATE TABLE unexpected (value TEXT)")
+            connection.commit()
+            connection.close()
+            with self.assertRaisesRegex(DatabaseError, "no recognized"):
+                initialize_database(path)
+
+    def test_unknown_or_changed_migration_is_refused(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            path = Path(temporary_directory) / "archive.sqlite"
+            initialize_database(path)
+            connection = sqlite3.connect(path)
+            connection.execute(
+                "UPDATE schema_migration SET sha256=? WHERE version=1", ("0" * 64,)
+            )
+            connection.commit()
+            connection.close()
+            with self.assertRaisesRegex(DatabaseError, "does not match"):
+                check_database(path, verify_artifacts=False)
+
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            path = Path(temporary_directory) / "archive.sqlite"
+            initialize_database(path)
+            connection = sqlite3.connect(path)
+            connection.execute(
+                """
+                INSERT INTO schema_migration (version, name, sha256, appliedAt)
+                VALUES (3, 'future.sql', ?, '2026-01-01T00:00:00.000000Z')
+                """,
+                ("0" * 64,),
+            )
+            connection.commit()
+            connection.close()
+            with self.assertRaisesRegex(DatabaseError, "unknown migration"):
+                check_database(path, verify_artifacts=False)
+
+    def test_unused_migration_preserves_rows_and_enforces_empty_state(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            path = Path(temporary_directory) / "archive.sqlite"
+            available_migrations = migrations()
+            with patch(
+                "adcom_archive.database.migrations",
+                return_value=available_migrations[:1],
+            ):
+                initialize_database(path)
+
+            connection = connect_database(path)
+            try:
+                connection.execute(
+                    """
+                    INSERT INTO lte (lteGuid, lteName, lteDateFrom, lteDateTo)
+                    VALUES ('PRESERVED-LTE', 'preserved', '2026-01-01', '2026-01-02')
+                    """
+                )
+                lte_key = connection.execute(
+                    "SELECT lteKey FROM lte WHERE lteGuid='PRESERVED-LTE'"
+                ).fetchone()[0]
+                connection.execute(
+                    """
+                    INSERT INTO lte_player (
+                        lteKey, playerId, position, score, rankedScore,
+                        playerObservedAt
+                    ) VALUES (?, 'PRESERVED-PLAYER', 0, 1, 1, 'observed')
+                    """,
+                    (lte_key,),
+                )
+                connection.commit()
+            finally:
+                connection.close()
+
+            result = initialize_database(path)
+            self.assertEqual(result.applied_versions, (2,))
+
+            connection = connect_database(path)
+            try:
+                self.assertEqual(
+                    connection.execute(
+                        "SELECT COUNT(*) FROM lte WHERE lteKey=?",
+                        (lte_key,),
+                    ).fetchone()[0],
+                    1,
+                )
+                self.assertEqual(
+                    connection.execute(
+                        "SELECT COUNT(*) FROM lte_player WHERE lteKey=?",
+                        (lte_key,),
+                    ).fetchone()[0],
+                    1,
+                )
+                with self.assertRaisesRegex(sqlite3.IntegrityError, "cannot have"):
+                    connection.execute(
+                        "UPDATE lte SET ingestMethod='unused' WHERE lteKey=?",
+                        (lte_key,),
+                    )
+
+                connection.execute(
+                    """
+                    INSERT INTO lte (
+                        lteGuid, lteName, lteDateFrom, lteDateTo, ingestMethod
+                    ) VALUES ('UNUSED-LTE', 'unused', '2026-01-03', '2026-01-04', 'unused')
+                    """
+                )
+                unused_key = connection.execute(
+                    "SELECT lteKey FROM lte WHERE lteGuid='UNUSED-LTE'"
+                ).fetchone()[0]
+                with self.assertRaisesRegex(sqlite3.IntegrityError, "cannot have"):
+                    connection.execute(
+                        """
+                        INSERT INTO lte_player (
+                            lteKey, playerId, position, score, rankedScore,
+                            playerObservedAt
+                        ) VALUES (?, 'NOT-ALLOWED', 0, 1, 1, 'observed')
+                        """,
+                        (unused_key,),
+                    )
+                with self.assertRaises(sqlite3.IntegrityError):
+                    connection.execute(
+                        """
+                        UPDATE lte
+                        SET ingestProcessStatus='inProgress',
+                            ingestProcessDateStart='2026-01-03'
+                        WHERE lteKey=?
+                        """,
+                        (unused_key,),
+                    )
+            finally:
+                connection.close()
+
+    def test_constraints_reject_incoherent_rows(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            path = Path(temporary_directory) / "archive.sqlite"
+            initialize_database(path)
+            connection = connect_database(path)
+            try:
+                with self.assertRaises(sqlite3.IntegrityError):
+                    connection.execute(
+                        """
+                        INSERT INTO lte (lteGuid, lteName, lteDateFrom, lteDateTo)
+                        VALUES ('BAD-DATES', 'bad', '2026-01-02', '2026-01-01')
+                        """
+                    )
+                connection.rollback()
+                connection.execute(
+                    """
+                    INSERT INTO lte (lteGuid, lteName, lteDateFrom, lteDateTo)
+                    VALUES ('GOOD-LTE', 'good', '2026-01-01', '2026-01-02')
+                    """
+                )
+                lte_key = connection.execute(
+                    "SELECT lteKey FROM lte WHERE lteGuid='GOOD-LTE'"
+                ).fetchone()[0]
+                with self.assertRaises(sqlite3.IntegrityError):
+                    connection.execute(
+                        """
+                        INSERT INTO lte_player (
+                            lteKey, playerId, position, score, rankedScore,
+                            playerObservedAt, customDataAccepted,
+                            playermetaCustomDataAvatarId
+                        ) VALUES (?, 'TEST-PLAYER', 0, 1, 1, '2026-01-01', 0, 'avatar')
+                        """,
+                        (lte_key,),
+                    )
+
+                invalid_lte_statements = (
+                    """
+                    INSERT INTO lte (
+                        lteGuid, lteName, lteDateFrom, lteDateTo,
+                        ingestFilePath
+                    ) VALUES ('PATH-ONLY', 'test', '1', '2', '/tmp/file')
+                    """,
+                    """
+                    INSERT INTO lte (
+                        lteGuid, lteName, lteDateFrom, lteDateTo,
+                        ingestFilePath, ingestFileSha256
+                    ) VALUES ('BAD-HASH', 'test', '1', '2', '/tmp/file', 'ABC')
+                    """,
+                    """
+                    INSERT INTO lte (
+                        lteGuid, lteName, lteDateFrom, lteDateTo,
+                        ingestProcessStatus, ingestProcessDateStart
+                    ) VALUES ('BAD-STATUS', 'test', '1', '2', 'complete', 'start')
+                    """,
+                )
+                for statement in invalid_lte_statements:
+                    with self.subTest(statement=statement), self.assertRaises(
+                        sqlite3.IntegrityError
+                    ):
+                        connection.execute(statement)
+
+                invalid_player_statements = (
+                    (
+                        """
+                        INSERT INTO lte_player (
+                            lteKey, playerId, position, score, rankedScore,
+                            playerObservedAt
+                        ) VALUES (?, 'NEGATIVE', -1, 1, 1, 'observed')
+                        """,
+                        (lte_key,),
+                    ),
+                    (
+                        """
+                        INSERT INTO lte_player (
+                            lteKey, playerId, position, score, rankedScore,
+                            playerObservedAt, lteRegistrationProcessed
+                        ) VALUES (?, 'NO-OBSERVATION', 1, 1, 1, 'observed', 1)
+                        """,
+                        (lte_key,),
+                    ),
+                    (
+                        """
+                        INSERT INTO lte_player (
+                            lteKey, playerId, position, score, rankedScore,
+                            playerObservedAt
+                        ) VALUES (999999, 'NO-LTE', 2, 1, 1, 'observed')
+                        """,
+                        (),
+                    ),
+                )
+                for statement, parameters in invalid_player_statements:
+                    with self.subTest(statement=statement), self.assertRaises(
+                        sqlite3.IntegrityError
+                    ):
+                        connection.execute(statement, parameters)
+
+                connection.execute(
+                    """
+                    INSERT INTO lte_player (
+                        lteKey, playerId, position, score, rankedScore,
+                        playerObservedAt
+                    ) VALUES (?, 'FIRST', 0, 1, 1, 'observed')
+                    """,
+                    (lte_key,),
+                )
+                with self.assertRaises(sqlite3.IntegrityError):
+                    connection.execute(
+                        """
+                        INSERT INTO lte_player (
+                            lteKey, playerId, position, score, rankedScore,
+                            playerObservedAt
+                        ) VALUES (?, 'DUPLICATE-POSITION', 0, 1, 1, 'observed')
+                        """,
+                        (lte_key,),
+                    )
+            finally:
+                connection.close()
+
+    def test_artifact_verification_detects_hash_mismatch(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            root = Path(temporary_directory)
+            path = root / "archive.sqlite"
+            artifact = root / "artifact.json.gz"
+            artifact.write_bytes(b"one")
+            initialize_database(path)
+            connection = connect_database(path)
+            try:
+                connection.execute(
+                    """
+                    INSERT INTO lte (
+                        lteGuid, lteName, lteDateFrom, lteDateTo,
+                        ingestMethod, ingestFilePath, ingestFileSha256,
+                        ingestProcessStatus, ingestProcessDateStart,
+                        ingestProcessDateFinish
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, 'complete', ?, ?)
+                    """,
+                    (
+                        "TEST-LTE",
+                        "test",
+                        "2026-01-01T00:00:00.000000Z",
+                        "2026-01-02T00:00:00.000000Z",
+                        "apiJsonIngestDelayed",
+                        str(artifact),
+                        sha256_file(artifact),
+                        "2026-01-02T00:00:01.000000Z",
+                        "2026-01-02T00:00:02.000000Z",
+                    ),
+                )
+                connection.commit()
+            finally:
+                connection.close()
+            self.assertEqual(
+                check_database(path, verify_artifacts=True).artifacts_checked, 1
+            )
+            artifact.write_bytes(b"two")
+            with self.assertRaisesRegex(DatabaseError, "SHA-256 mismatch"):
+                check_database(path, verify_artifacts=True)
+
+
+if __name__ == "__main__":
+    unittest.main()

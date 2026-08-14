@@ -1,12 +1,10 @@
-"""Stage 0: capture one full leaderboard response as a durable gzip artifact."""
+"""Capture one full leaderboard response as a durable gzip artifact."""
 
 from __future__ import annotations
 
 import gzip
-import hashlib
 import json
 import os
-import re
 import shutil
 import sys
 import time
@@ -15,17 +13,28 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import BinaryIO, Callable, ContextManager
-from urllib.parse import quote, urlencode
+from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
-
-PROJECT = "adcom"
-TOP_COUNT = 9_999_999
-_ID_PATTERN = re.compile(r"^[A-Za-z0-9-]+$")
+from adcom_archive.api import build_results_url, validate_identifier
+from adcom_archive.artifacts import sha256_file
+from adcom_archive.timestamps import (
+    format_timestamp,
+    format_timestamp_for_filename,
+    utc_now,
+)
 
 
 class CaptureError(RuntimeError):
     """The response could not be safely captured and validated."""
+
+
+class AnchorUnavailable(CaptureError):
+    """The selected anchor player cannot supply this LTE."""
+
+
+class TerminalCaptureError(CaptureError):
+    """Retrying this request or another anchor will not fix the failure."""
 
 
 @dataclass(frozen=True)
@@ -39,46 +48,6 @@ class CaptureResult:
     already_existed: bool = False
 
 
-def utc_now() -> datetime:
-    return datetime.now(timezone.utc)
-
-
-def format_timestamp_for_filename(value: datetime) -> str:
-    if value.tzinfo is None:
-        raise ValueError("timestamp must be timezone-aware")
-    return value.astimezone(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-
-
-def format_timestamp_for_log(value: datetime) -> str:
-    if value.tzinfo is None:
-        raise ValueError("timestamp must be timezone-aware")
-    return value.astimezone(timezone.utc).isoformat(timespec="microseconds").replace(
-        "+00:00", "Z"
-    )
-
-
-def build_results_url(
-    lte_guid: str,
-    player_id: str,
-    api_base_url: str,
-) -> str:
-    _validate_identifier("LTE GUID", lte_guid)
-    _validate_identifier("player ID", player_id)
-    base = api_base_url.rstrip("/")
-    path = (
-        f"/api/leaderboard/v3/project/{PROJECT}/leaderboards/"
-        f"{quote(lte_guid, safe='')}/players/{quote(player_id, safe='')}/results"
-    )
-    query = urlencode(
-        {
-            "offset": 0,
-            "topCount": TOP_COUNT,
-            "resolvePlayers": "true",
-        }
-    )
-    return f"{base}{path}?{query}"
-
-
 def capture_once(
     *,
     lte_guid: str,
@@ -86,7 +55,7 @@ def capture_once(
     api_token: str,
     output_directory: Path,
     api_base_url: str,
-    timeout_seconds: float = 60.0,
+    timeout_seconds: float,
     clock: Callable[[], datetime] = utc_now,
     opener: Callable[..., ContextManager[BinaryIO]] = urlopen,
 ) -> CaptureResult:
@@ -97,10 +66,8 @@ def capture_once(
     if not api_token.strip():
         raise ValueError("API token must not be empty")
 
-    _validate_identifier("LTE GUID", lte_guid)
-    _validate_identifier("player ID", player_id)
-    # Preserve the operator's absolute spelling (for example /var rather than
-    # macOS's /private/var) while still avoiding relative artifact paths.
+    validate_identifier("LTE GUID", lte_guid)
+    validate_identifier("player ID", player_id)
     output_directory = output_directory.expanduser().absolute()
     output_directory.mkdir(parents=True, exist_ok=True)
 
@@ -110,13 +77,14 @@ def capture_once(
             f"multiple final artifacts already exist for {lte_guid}: "
             + ", ".join(str(path) for path in existing)
         )
+    request_url = build_results_url(api_base_url, lte_guid, player_id)
     if existing:
         artifact_path = existing[0]
         player_count = validate_artifact(artifact_path)
         timestamp = datetime.fromtimestamp(artifact_path.stat().st_mtime, timezone.utc)
         return CaptureResult(
             artifact_path=artifact_path,
-            request_url=build_results_url(lte_guid, player_id, api_base_url),
+            request_url=request_url,
             request_started_at=timestamp,
             response_completed_at=timestamp,
             player_count=player_count,
@@ -124,7 +92,6 @@ def capture_once(
             already_existed=True,
         )
 
-    request_url = build_results_url(lte_guid, player_id, api_base_url)
     request_started_at = _aware_utc(clock())
     request = Request(
         request_url,
@@ -141,20 +108,23 @@ def capture_once(
     )
 
     try:
-        with opener(request, timeout=timeout_seconds) as response:
-            status = getattr(response, "status", 200)
-            if status != 200:
-                raise CaptureError(f"HTTP {status} from leaderboard endpoint")
-            with temporary_path.open("xb") as raw_file:
-                with gzip.GzipFile(
-                    filename="",
-                    mode="wb",
-                    fileobj=raw_file,
-                    mtime=0,
-                ) as gzip_file:
-                    shutil.copyfileobj(response, gzip_file, length=1024 * 1024)
-                raw_file.flush()
-                os.fsync(raw_file.fileno())
+        try:
+            with opener(request, timeout=timeout_seconds) as response:
+                status = getattr(response, "status", 200)
+                if status != 200:
+                    raise _error_for_http_status(status)
+                with temporary_path.open("xb") as raw_file:
+                    with gzip.GzipFile(
+                        filename="",
+                        mode="wb",
+                        fileobj=raw_file,
+                        mtime=0,
+                    ) as gzip_file:
+                        shutil.copyfileobj(response, gzip_file, length=1024 * 1024)
+                    raw_file.flush()
+                    os.fsync(raw_file.fileno())
+        except HTTPError as exc:
+            raise _error_for_http_status(exc.code) from exc
 
         response_completed_at = _aware_utc(clock())
         player_count = validate_artifact(temporary_path)
@@ -180,40 +150,63 @@ def capture_once(
 
 def capture_with_retries(
     *,
+    lte_guid: str,
+    player_ids: tuple[str, ...],
     retry_until: datetime | None,
     retry_delay_seconds: float,
     log: Callable[[str, str], None],
+    retry_clock: Callable[[], datetime] = utc_now,
+    sleeper: Callable[[float], None] = time.sleep,
     **capture_arguments: object,
 ) -> CaptureResult:
-    """Retry failed attempts until success or until no new attempt may start."""
+    """Retry transient failures and fall through unavailable anchors in order."""
 
+    if not player_ids:
+        raise ValueError("at least one anchor player ID is required")
     if retry_delay_seconds <= 0:
         raise ValueError("retry_delay_seconds must be positive")
     retry_until = _aware_utc(retry_until) if retry_until is not None else None
+    anchor_index = 0
     attempt = 0
 
     while True:
-        attempt += 1
-        if retry_until is not None and utc_now() >= retry_until:
+        if retry_until is not None and _aware_utc(retry_clock()) >= retry_until:
             raise CaptureError(
                 "retry deadline reached before a successful capture: "
-                f"{format_timestamp_for_log(retry_until)}"
+                f"{format_timestamp(retry_until)}"
             )
+        attempt += 1
+        player_id = player_ids[anchor_index]
         try:
-            return capture_once(**capture_arguments)  # type: ignore[arg-type]
+            return capture_once(
+                lte_guid=lte_guid,
+                player_id=player_id,
+                **capture_arguments,  # type: ignore[arg-type]
+            )
+        except AnchorUnavailable as exc:
+            log(
+                "capture_anchor_unavailable",
+                f"anchorIndex={anchor_index + 1} error={exc}",
+            )
+            anchor_index += 1
+            if anchor_index >= len(player_ids):
+                raise CaptureError("no configured anchor can supply this LTE") from exc
+        except TerminalCaptureError:
+            raise
         except (KeyboardInterrupt, SystemExit):
             raise
         except Exception as exc:
             log(
                 "capture_attempt_failed",
-                f"attempt={attempt} error={type(exc).__name__}: {exc}",
+                f"attempt={attempt} anchorIndex={anchor_index + 1} "
+                f"error={type(exc).__name__}: {exc}",
             )
             if retry_until is None:
                 raise
-            remaining = (retry_until - utc_now()).total_seconds()
+            remaining = (retry_until - _aware_utc(retry_clock())).total_seconds()
             if remaining <= 0:
                 raise CaptureError("retry deadline reached after failed capture") from exc
-            time.sleep(min(retry_delay_seconds, remaining))
+            sleeper(min(retry_delay_seconds, remaining))
 
 
 def validate_artifact(path: Path) -> int:
@@ -253,17 +246,9 @@ def validate_artifact(path: Path) -> int:
     return len(ranked_entries)
 
 
-def sha256_file(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as input_file:
-        for chunk in iter(lambda: input_file.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
-
-
 def emit_log(event: str, message: str, *, error: bool = True) -> None:
     record = {
-        "timestamp": format_timestamp_for_log(utc_now()),
+        "timestamp": format_timestamp(utc_now()),
         "event": event,
         "message": message,
     }
@@ -274,13 +259,16 @@ def emit_log(event: str, message: str, *, error: bool = True) -> None:
     )
 
 
+def _error_for_http_status(status: int) -> CaptureError:
+    if status == 404:
+        return AnchorUnavailable("HTTP 404 from leaderboard endpoint")
+    if status in {401, 403} or 400 <= status < 500 and status != 429:
+        return TerminalCaptureError(f"HTTP {status} from leaderboard endpoint")
+    return CaptureError(f"HTTP {status} from leaderboard endpoint")
+
+
 def _existing_artifacts(output_directory: Path, lte_guid: str) -> list[Path]:
     return sorted(output_directory.glob(f"{lte_guid}_*.json.gz"))
-
-
-def _validate_identifier(label: str, value: str) -> None:
-    if not value or not _ID_PATTERN.fullmatch(value):
-        raise ValueError(f"invalid {label}: {value!r}")
 
 
 def _aware_utc(value: datetime) -> datetime:

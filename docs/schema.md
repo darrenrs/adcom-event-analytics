@@ -584,10 +584,11 @@ Enrichment requests LTE registration for every imported player. The source is cl
 The JSON ingestion pipeline accepts both plain UTF-8 `.json` and gzip-wrapped
 `.json.gz` artifacts. Compression is only a storage container: both forms feed
 the same response parser and validation rules. Provenance and idempotency use
-the SHA-256 of the exact stored file bytes, while comparisons between differently
-compressed copies use their parsed JSON content. Application-generated live
-captures remain gzip-compressed in `raw-captures`; historical/manual JSON may
-use either supported form.
+the SHA-256 of the exact stored file bytes. A differently compressed or
+recompressed copy therefore has distinct provenance and conflicts with a
+completed import even when its parsed JSON is equivalent. Application-generated
+live captures remain gzip-compressed in `raw-captures`; historical/manual JSON
+may use either supported form.
 
 The ranked-entry array is the authoritative participant population. Resolved players are left-joined by `playerId`; an inner join must never discard a ranked player whose playermeta is sparse or missing.
 

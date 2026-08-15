@@ -1,7 +1,7 @@
 # Provisional Implementation Plan
 
-Status: Stage 1 implemented
-Last revised: 2026-08-12
+Status: Stage 1 implemented; Stage 2 specified
+Last revised: 2026-08-13
 
 This document describes the planned Python organization and delivery order. The canonical data semantics remain in `docs/schema.md`.
 
@@ -82,6 +82,27 @@ Full-response ingestion accepts both plain UTF-8 `.json` and gzip-wrapped
 the database hashes the exact stored artifact rather than a recompressed or
 canonicalized representation.
 
+For the one-time historical import, source selection is explicit:
+
+- `import-json` is passed to JSON ingestion without a timing override and maps
+  to `apiJsonIngestDelayed`;
+- `import-json-live` is passed with `--capture-timing on-time` and maps to
+  `apiJsonIngest`;
+- `investigation` is never scanned by an ingestion command;
+- `raw-captures` is reserved for the continual capture/import workflow, which
+  classifies its own artifacts as `apiLive` or `apiLiveDelayed` from the exact
+  response completion time.
+
+The directory names are an operator-facing organization convention. The
+on-time assertion remains explicit at the command boundary so merely moving a
+file cannot silently enable acceptance of custom data.
+
+The initial archive's intentional-unused cutoff is absolute: every scheduled
+AdCom LTE with `lteDateFrom < 2022-08-25T16:00:00.000000Z` is classified as
+`unused`. This currently selects six LTEs. The selection is archive data applied
+after schedule synchronization, not part of a schema migration; `0002` only
+adds and enforces the `unused` classification.
+
 ## Permanent and operational databases
 
 The permanent database contains the archival facts in `lte` and `lte_player`. It is backed up, copied to the VPS, and retained indefinitely.
@@ -131,15 +152,19 @@ Implemented together:
 2. SQLite initialization, schema versioning, and LTE schedule insertion;
 3. shared typed models, timestamp normalization, segment parsing, artifact hashing, and transaction helpers.
 
-### Stage 2: source parsers
+### Stage 2: JSON ingestion
 
-Implement together with user-specified fixtures and assertions:
+Implement the full-response JSON fast-ingestion pipeline for plain `.json` and
+gzip-wrapped `.json.gz` files. It includes delayed and explicitly on-time modes,
+dry-run validation, bounded database batches, staging, atomic per-LTE merges,
+artifact provenance, and deterministic reruns. The complete implementation and
+acceptance contract is in `docs/stage2-json-ingestion.md`.
 
-4. new-schema CSV parser;
-5. old-schema CSV parser;
-6. full JSON parser for both accepted and discarded custom-data modes.
+### Stage 3: CSV source parsers
 
-Each parser must support dry-run validation, bounded batches, source-specific normalization, and deterministic re-import behavior. The exact fixture cases and acceptance tests will be agreed before implementation.
+Implement the new-schema and old-schema CSV importers after JSON ingestion is
+accepted. CSV work must reuse the Stage 2 staging, validation, provenance, and
+idempotency infrastructure where the source semantics agree.
 
 ### Stage 3 and later
 
@@ -151,4 +176,4 @@ The order after parser validation remains intentionally open. Expected later wor
 2. Terminal handling of successful registration responses containing `data: null`.
 3. Candidate and retry checkpoint schema in the operational work database.
 4. Whether source replacement is ever needed after initial migration.
-5. User-specified Stage 2 parser fixtures and expected validation results.
+5. CSV fixture cases and expected validation results for Stage 3.

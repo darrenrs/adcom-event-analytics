@@ -17,6 +17,10 @@ from adcom_archive.database import (
     connect_database,
     initialize_database,
 )
+from adcom_archive.jobs.import_json import (
+    IngestJsonCommandError,
+    ingest_json_files,
+)
 from adcom_archive.schedule import ScheduleError, parse_schedule_response, sync_schedule
 from adcom_archive.timestamps import format_timestamp, parse_timestamp
 
@@ -61,6 +65,21 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="report schedule changes without writing them",
     )
+
+    ingest_json_parser = subparsers.add_parser(
+        "ingest-json", help="ingest saved full-leaderboard JSON responses"
+    )
+    ingest_json_parser.add_argument("input", type=Path)
+    ingest_json_parser.add_argument(
+        "--capture-timing",
+        choices=("on-time",),
+        help="explicitly declare that the selected artifacts were captured on time",
+    )
+    ingest_json_parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="validate and report without changing persistent database rows",
+    )
     return parser
 
 
@@ -72,11 +91,15 @@ def main(arguments: Sequence[str] | None = None) -> int:
         "db-init": _db_init,
         "db-check": _db_check,
         "sync-schedule": _sync_schedule,
+        "ingest-json": _ingest_json,
     }
     try:
         return handlers[args.command](args)
     except ConfigError as exc:
         emit_log("configuration_failed", str(exc))
+        return 2
+    except IngestJsonCommandError as exc:
+        emit_log("ingest_json_command_failed", str(exc))
         return 2
     except (ApiError, CaptureError, DatabaseError, ScheduleError, OSError, ValueError) as exc:
         emit_log(f"{args.command.replace('-', '_')}_failed", f"{type(exc).__name__}: {exc}")
@@ -188,6 +211,64 @@ def _sync_schedule(args: argparse.Namespace) -> int:
         }
     )
     return 0
+
+
+def _ingest_json(args: argparse.Namespace) -> int:
+    config = load_config()
+    database_path = config.database_path()
+    check_database(database_path, verify_artifacts=False)
+    connection = connect_database(database_path)
+    try:
+        result = ingest_json_files(
+            connection,
+            args.input,
+            capture_timing=args.capture_timing or "delayed",
+            dry_run=args.dry_run,
+        )
+    finally:
+        connection.close()
+
+    for warning in result.warnings:
+        emit_log("json_ingest_warning", warning)
+    for file_result in result.results:
+        if file_result.outcome == "failed":
+            emit_log(
+                "json_ingest_file_failed",
+                (
+                    f"lteGuid={file_result.lte_guid or 'unknown'} "
+                    f"artifactPath={file_result.artifact_path} "
+                    f"error={file_result.error}"
+                ),
+            )
+    _print_json(
+        {
+            "event": "json_ingest_complete",
+            "dryRun": result.dry_run,
+            "captureTiming": result.capture_timing,
+            "filesDiscovered": result.files_discovered,
+            "filesSucceeded": result.files_succeeded,
+            "filesNoOp": result.files_no_op,
+            "filesFailed": result.files_failed,
+            "playersValidated": result.players_validated,
+            "playersInserted": result.players_inserted,
+            "results": [
+                {
+                    "lteGuid": file_result.lte_guid,
+                    "artifactPath": str(file_result.artifact_path),
+                    "method": file_result.method,
+                    "outcome": file_result.outcome,
+                    "playerCount": file_result.player_count,
+                    "resolvedPlayerCount": file_result.resolved_player_count,
+                    "missingResolvedPlayerCount": (
+                        file_result.missing_resolved_player_count
+                    ),
+                    "error": file_result.error,
+                }
+                for file_result in result.results
+            ],
+        }
+    )
+    return 1 if result.files_failed else 0
 
 
 def _parse_cli_timestamp(value: str):

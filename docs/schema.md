@@ -1,7 +1,7 @@
 # Provisional SQLite Schema and Ingestion Specification
 
 Status: Stage 1 schema implemented; ingestion rules remain provisional
-Last revised: 2026-08-12
+Last revised: 2026-08-14
 
 This document is the current source of truth for the leaderboard archive schema and ingestion behavior. It is intentionally versioned with the application because the schema is still expected to change.
 
@@ -330,8 +330,8 @@ CREATE TABLE lte_player (
     -- Global leaderboard result
     position INTEGER NOT NULL
         CHECK (position >= 0),
-    playerCount INTEGER
-        CHECK (playerCount IS NULL OR playerCount > position),
+    playerCount INTEGER NOT NULL
+        CHECK (playerCount > position),
     score REAL NOT NULL,
     rankedScore REAL NOT NULL,
 
@@ -413,7 +413,7 @@ CREATE INDEX lte_player_segment_idx
 |---|---|
 | `lteKey`, `playerId` | Composite participant identity; `playerId` remains the authoritative text PlayFab ID |
 | `position` | Zero-based global position |
-| `playerCount` | Global population reported by the API/new CSV; null when unavailable in old CSV |
+| `playerCount` | Required global population reported by the API/new CSV or individual archived result, or inferred for old CSV from the LTE's maximum observed one-based global rank |
 | `score` | Display score/trophies from the authoritative global result |
 | `rankedScore` | Full ranked score, including tie-breaking fraction |
 | `playermetaSequence` | Game-wide player sequence; sparse placeholder zero normalizes to null |
@@ -510,11 +510,21 @@ prefix is recognized. Unexpected forms do not reject ingestion.
 Reported segment positions are known to contain duplicates, gaps, and positions inconsistent with global score ordering. Analytical segment position is computed from the canonical global order:
 
 ```sql
-ROW_NUMBER() OVER (
-    PARTITION BY lteKey, segmentId
-    ORDER BY position
-) - 1
+CASE
+    WHEN segmentId IS NULL THEN NULL
+    ELSE ROW_NUMBER() OVER (
+        PARTITION BY lteKey, segmentId
+        ORDER BY position
+    ) - 1
+END
 ```
+
+This analytical position is not stored in `lte_player`. Queries and reports
+derive it from the current canonical `position` and `segmentId` values, normally
+after restricting the input rows to one LTE. Consequently, later registration
+enrichment can change a player's segment without requiring a stored segment-
+rank rewrite. `segmentPositionReported` separately retains the normalized
+source observation for diagnostics.
 
 Interpretation by method:
 
@@ -549,10 +559,17 @@ customDataAccepted             <- false
 lteRegistrationCreated         <- dateJoined
 lteRegistrationUpdated         <- dateUpdated
 segmentId                      <- divisionId
-segmentPositionReported        <- divisionRank - 1
+segmentPositionReported        <- divisionRank - 1 for a real division
 lteRegistrationProcessed       <- true
 lteRegistrationObservedAt      <- source file mtime proxy
 ```
+
+Normalize `divisionId` and `divisionRank` together. A null, empty, `NONE`, or
+`NO DIVISION` ID paired with a null, empty, or zero rank stores both
+`segmentId` and `segmentPositionReported` as null. A real division ID requires
+a positive integral rank and stores that rank minus one. A real ID with a zero
+rank, or a no-division ID with a positive rank, is inconsistent source data and
+rejects the file.
 
 No enrichment is performed.
 
@@ -560,7 +577,7 @@ No enrichment is performed.
 
 ```text
 position                       <- leaderboard_global.position - 1
-playerCount                    <- NULL
+playerCount                    <- maximum leaderboard_global.position in the LTE
 score                          <- leaderboard_global.trophies
 rankedScore                    <- leaderboard_global.trophies
                                   + leaderboard_global.tiebreaker
@@ -758,7 +775,8 @@ Before committing an LTE:
 - global ordering agrees with ranked-score ordering, allowing exact ties;
 - JSON ranked entries remain authoritative even when resolved playermeta is missing;
 - supplied player counts agree within the source;
-- old CSV `playerCount` remains null rather than being fabricated;
+- old CSV `playerCount` is uniformly inferred from the LTE's maximum observed
+  one-based global rank, while source position gaps remain preserved;
 - all imported one-based positions are converted to zero-based;
 - raw segment IDs are preserved and optional parsed fields follow the permissive segment rules;
 - rejected custom data fields are null;

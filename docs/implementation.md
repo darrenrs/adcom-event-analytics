@@ -1,7 +1,7 @@
 # Provisional Implementation Plan
 
-Status: Stage 1 implemented; Stage 2 specified
-Last revised: 2026-08-13
+Status: Stages 1-3 implemented; Stage 3 operator import pending
+Last revised: 2026-08-14
 
 This document describes the planned Python organization and delivery order. The canonical data semantics remain in `docs/schema.md`.
 
@@ -46,7 +46,9 @@ leaderboard-archiver/
 │       │   ├── csv_new.py
 │       │   └── full_json.py
 │       ├── jobs/
-│       │   ├── import_lte.py
+│       │   ├── file_ingest.py
+│       │   ├── import_json.py
+│       │   ├── import_csv.py
 │       │   ├── enrich_registration.py
 │       │   ├── reconstruct_missing.py
 │       │   └── capture_live.py
@@ -102,6 +104,13 @@ AdCom LTE with `lteDateFrom < 2022-08-25T16:00:00.000000Z` is classified as
 `unused`. This currently selects six LTEs. The selection is archive data applied
 after schedule synchronization, not part of a schema migration; `0002` only
 adds and enforces the `unused` classification.
+
+Migration `0003` backfills any legacy null `lte_player.playerCount` using the
+greatest observed count or global position within each LTE, rebuilds
+`lte_player` with `playerCount NOT NULL`, and recreates its indexes and
+method-safety triggers. Every canonical ingestion method can provide a count:
+old CSV infers it from the maximum observed global rank, while positive
+missing-archive results supply the archived result's global count.
 
 ## Permanent and operational databases
 
@@ -162,9 +171,12 @@ acceptance contract is in `docs/stage2-json-ingestion.md`.
 
 ### Stage 3: CSV source parsers
 
-Implement the new-schema and old-schema CSV importers after JSON ingestion is
-accepted. CSV work must reuse the Stage 2 staging, validation, provenance, and
-idempotency infrastructure where the source semantics agree.
+Implemented the new-schema and old-schema CSV importers after JSON ingestion was
+accepted. CSV work reuses the Stage 2 artifact lifecycle, provenance, and
+idempotency infrastructure where the source semantics agree while retaining
+source-specific staging and validation. The full private dry-run accepted all
+207 files and 19,331,794 rows. Only the operator will run the non-dry-run
+command.
 
 ### Stage 3 and later
 

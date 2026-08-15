@@ -7,12 +7,25 @@ import stat
 from collections import Counter
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime
 from pathlib import Path
 
 from adcom_archive.artifacts import sha256_file
+from adcom_archive.jobs.file_ingest import (
+    ArtifactStat,
+    assert_artifact_unchanged,
+    canonical_player_count,
+    complete_process,
+    enter_in_progress,
+    fetch_lte,
+    format_file_mtime,
+    process_state_matches,
+    read_artifact_stat,
+    record_terminal_error,
+    validate_existing_state,
+)
 from adcom_archive.parsers.full_json import FullJsonError, ParsedFullJson, parse_full_json
-from adcom_archive.timestamps import format_timestamp, utc_now
+from adcom_archive.timestamps import utc_now
 
 
 JSON_METHOD_DELAYED = "apiJsonIngestDelayed"
@@ -60,14 +73,6 @@ class JsonIngestRunResult:
     players_inserted: int
     results: tuple[JsonIngestFileResult, ...]
     warnings: tuple[str, ...]
-
-
-@dataclass(frozen=True)
-class _ArtifactStat:
-    device: int
-    inode: int
-    size: int
-    mtime_ns: int
 
 
 def discover_json_inputs(
@@ -231,24 +236,26 @@ def _process_artifact(
     if not lte_guid:
         return _failed_result(candidate, method, "filename LTE GUID is empty")
 
-    lte_row = _fetch_lte(connection, lte_guid)
+    lte_row = fetch_lte(connection, lte_guid)
     if lte_row is None:
         return _failed_result(candidate, method, f"LTE is not present in schedule: {lte_guid}")
     lte_key = lte_row["lteKey"]
     started = False
     artifact_hash: str | None = None
     try:
-        initial_stat = _read_artifact_stat(candidate.path)
+        initial_stat = read_artifact_stat(candidate.path)
         artifact_hash = sha256_file(candidate.path)
-        complete_no_op = _validate_existing_state(
+        complete_no_op = validate_existing_state(
             connection,
             lte_row,
             method=method,
+            compatible_methods=JSON_METHODS,
+            source_name="JSON",
             artifact_path=candidate.path,
             artifact_hash=artifact_hash,
         )
         if complete_no_op and not dry_run:
-            player_count = _canonical_player_count(connection, lte_key)
+            player_count = canonical_player_count(connection, lte_key)
             if player_count <= 0:
                 raise IngestJsonFileError("completed LTE has no canonical player rows")
             return JsonIngestFileResult(
@@ -263,17 +270,19 @@ def _process_artifact(
             )
 
         if not dry_run:
-            _enter_in_progress(
+            enter_in_progress(
                 connection,
                 lte_key=lte_key,
                 method=method,
+                compatible_methods=JSON_METHODS,
+                source_name="JSON",
                 artifact_path=candidate.path,
                 artifact_hash=artifact_hash,
                 clock=clock,
             )
             started = True
 
-        observed_at = _format_file_mtime(initial_stat.mtime_ns)
+        observed_at = format_file_mtime(initial_stat.mtime_ns)
         parsed = parse_full_json(
             candidate.path,
             lte_guid=lte_guid,
@@ -281,7 +290,7 @@ def _process_artifact(
             accept_custom_data=method == JSON_METHOD_ON_TIME,
         )
         _stage_players(connection, lte_key, parsed)
-        _assert_artifact_unchanged(candidate.path, initial_stat)
+        assert_artifact_unchanged(candidate.path, initial_stat)
 
         if dry_run:
             outcome = "noOp" if complete_no_op else "validated"
@@ -311,7 +320,7 @@ def _process_artifact(
         error = _bounded_error(exc)
         if started and artifact_hash is not None:
             try:
-                _record_terminal_error(
+                record_terminal_error(
                     connection,
                     lte_key=lte_key,
                     method=method,
@@ -328,117 +337,6 @@ def _process_artifact(
                     )
                 )
         return _failed_result(candidate, method, error)
-
-
-def _fetch_lte(connection: sqlite3.Connection, lte_guid: str) -> sqlite3.Row | None:
-    return connection.execute(
-        """
-        SELECT lteKey, lteGuid, ingestMethod, ingestFilePath, ingestFileSha256,
-               ingestProcessStatus, ingestProcessDateStart,
-               ingestProcessDateFinish, ingestProcessLastError
-        FROM lte
-        WHERE lteGuid = ?
-        """,
-        (lte_guid,),
-    ).fetchone()
-
-
-def _validate_existing_state(
-    connection: sqlite3.Connection,
-    row: sqlite3.Row,
-    *,
-    method: str,
-    artifact_path: Path,
-    artifact_hash: str,
-) -> bool:
-    existing_method = row["ingestMethod"]
-    status_value = row["ingestProcessStatus"]
-    if existing_method == "unused":
-        raise IngestJsonFileError("LTE is classified as unused")
-    if existing_method is not None and existing_method not in JSON_METHODS:
-        raise IngestJsonFileError(
-            f"LTE is already classified with non-JSON method {existing_method}"
-        )
-
-    canonical_count = _canonical_player_count(connection, row["lteKey"])
-    if status_value != "complete" and canonical_count:
-        raise IngestJsonFileError(
-            "canonical player rows exist while JSON ingestion is not complete"
-        )
-    if status_value == "complete":
-        if canonical_count <= 0:
-            raise IngestJsonFileError("completed LTE has no canonical player rows")
-        if existing_method == method and row["ingestFileSha256"] == artifact_hash:
-            return True
-        raise IngestJsonFileError(
-            "completed LTE conflicts with the selected method or exact artifact SHA-256"
-        )
-    if status_value == "inProgress":
-        if not (
-            existing_method == method
-            and row["ingestFilePath"] == str(artifact_path)
-            and row["ingestFileSha256"] == artifact_hash
-        ):
-            raise IngestJsonFileError(
-                "in-progress LTE conflicts with the selected method, path, or SHA-256"
-            )
-    return False
-
-
-def _enter_in_progress(
-    connection: sqlite3.Connection,
-    *,
-    lte_key: int,
-    method: str,
-    artifact_path: Path,
-    artifact_hash: str,
-    clock: Callable[[], datetime],
-) -> None:
-    connection.execute("BEGIN IMMEDIATE")
-    try:
-        row = connection.execute(
-            """
-            SELECT lteKey, lteGuid, ingestMethod, ingestFilePath,
-                   ingestFileSha256, ingestProcessStatus,
-                   ingestProcessDateStart, ingestProcessDateFinish,
-                   ingestProcessLastError
-            FROM lte WHERE lteKey = ?
-            """,
-            (lte_key,),
-        ).fetchone()
-        if row is None:
-            raise IngestJsonFileError("LTE schedule row disappeared before ingestion")
-        complete_no_op = _validate_existing_state(
-            connection,
-            row,
-            method=method,
-            artifact_path=artifact_path,
-            artifact_hash=artifact_hash,
-        )
-        if complete_no_op:
-            raise IngestJsonFileError("LTE completed concurrently before ingestion started")
-        if row["ingestProcessStatus"] != "inProgress":
-            connection.execute(
-                """
-                UPDATE lte
-                SET ingestMethod = ?, ingestFilePath = ?, ingestFileSha256 = ?,
-                    ingestProcessStatus = 'inProgress',
-                    ingestProcessDateStart = ?, ingestProcessDateFinish = NULL,
-                    ingestProcessLastError = NULL
-                WHERE lteKey = ?
-                """,
-                (
-                    method,
-                    str(artifact_path),
-                    artifact_hash,
-                    format_timestamp(clock()),
-                    lte_key,
-                ),
-            )
-        connection.commit()
-    except Exception:
-        connection.rollback()
-        raise
 
 
 def _stage_players(
@@ -539,30 +437,23 @@ def _merge_staged_players(
     method: str,
     artifact_path: Path,
     artifact_hash: str,
-    initial_stat: _ArtifactStat,
+    initial_stat: ArtifactStat,
     clock: Callable[[], datetime],
 ) -> None:
     connection.execute("BEGIN IMMEDIATE")
     try:
-        _assert_artifact_unchanged(artifact_path, initial_stat)
-        row = connection.execute(
-            """
-            SELECT ingestMethod, ingestFilePath, ingestFileSha256,
-                   ingestProcessStatus
-            FROM lte WHERE lteKey = ?
-            """,
-            (lte_key,),
-        ).fetchone()
-        if row is None or not (
-            row["ingestMethod"] == method
-            and row["ingestFilePath"] == str(artifact_path)
-            and row["ingestFileSha256"] == artifact_hash
-            and row["ingestProcessStatus"] == "inProgress"
+        assert_artifact_unchanged(artifact_path, initial_stat)
+        if not process_state_matches(
+            connection,
+            lte_key=lte_key,
+            method=method,
+            artifact_path=artifact_path,
+            artifact_hash=artifact_hash,
         ):
             raise IngestJsonFileError(
                 "LTE process state changed before the canonical merge"
             )
-        if _canonical_player_count(connection, lte_key):
+        if canonical_player_count(connection, lte_key):
             raise IngestJsonFileError(
                 "canonical player rows appeared before the canonical merge"
             )
@@ -590,100 +481,18 @@ def _merge_staged_players(
             """,
             (lte_key,),
         )
-        cursor = connection.execute(
-            """
-            UPDATE lte
-            SET ingestProcessStatus = 'complete',
-                ingestProcessDateFinish = ?, ingestProcessLastError = NULL
-            WHERE lteKey = ?
-              AND ingestMethod = ?
-              AND ingestFilePath = ?
-              AND ingestFileSha256 = ?
-              AND ingestProcessStatus = 'inProgress'
-            """,
-            (
-                format_timestamp(clock()),
-                lte_key,
-                method,
-                str(artifact_path),
-                artifact_hash,
-            ),
-        )
-        if cursor.rowcount != 1:
-            raise IngestJsonFileError("could not atomically complete LTE process state")
-        connection.commit()
-    except Exception:
-        connection.rollback()
-        raise
-
-
-def _record_terminal_error(
-    connection: sqlite3.Connection,
-    *,
-    lte_key: int,
-    method: str,
-    artifact_path: Path,
-    artifact_hash: str,
-    error: str,
-    clock: Callable[[], datetime],
-) -> None:
-    connection.execute("BEGIN IMMEDIATE")
-    try:
-        connection.execute(
-            """
-            UPDATE lte
-            SET ingestProcessStatus = 'error', ingestProcessDateFinish = ?,
-                ingestProcessLastError = ?
-            WHERE lteKey = ?
-              AND ingestMethod = ?
-              AND ingestFilePath = ?
-              AND ingestFileSha256 = ?
-              AND ingestProcessStatus = 'inProgress'
-            """,
-            (
-                format_timestamp(clock()),
-                error,
-                lte_key,
-                method,
-                str(artifact_path),
-                artifact_hash,
-            ),
+        complete_process(
+            connection,
+            lte_key=lte_key,
+            method=method,
+            artifact_path=artifact_path,
+            artifact_hash=artifact_hash,
+            clock=clock,
         )
         connection.commit()
     except Exception:
         connection.rollback()
         raise
-
-
-def _canonical_player_count(connection: sqlite3.Connection, lte_key: int) -> int:
-    return connection.execute(
-        "SELECT COUNT(*) FROM lte_player WHERE lteKey = ?", (lte_key,)
-    ).fetchone()[0]
-
-
-def _read_artifact_stat(path: Path) -> _ArtifactStat:
-    details = path.lstat()
-    if stat.S_ISLNK(details.st_mode) or not stat.S_ISREG(details.st_mode):
-        raise IngestJsonFileError(f"artifact is no longer a regular non-symlink file: {path}")
-    return _ArtifactStat(
-        details.st_dev,
-        details.st_ino,
-        details.st_size,
-        details.st_mtime_ns,
-    )
-
-
-def _assert_artifact_unchanged(path: Path, initial: _ArtifactStat) -> None:
-    if _read_artifact_stat(path) != initial:
-        raise IngestJsonFileError("artifact identity, size, or mtime changed during validation")
-
-
-def _format_file_mtime(mtime_ns: int) -> str:
-    seconds, nanoseconds = divmod(mtime_ns, 1_000_000_000)
-    value = datetime.fromtimestamp(seconds, timezone.utc).replace(
-        microsecond=nanoseconds // 1_000
-    )
-    return format_timestamp(value)
 
 
 def _batches(values: tuple[object, ...], size: int) -> Iterable[tuple[object, ...]]:

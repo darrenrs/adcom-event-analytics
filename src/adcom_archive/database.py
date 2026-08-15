@@ -56,6 +56,7 @@ def migrations() -> tuple[Migration, ...]:
     definitions = (
         (1, "0001_initial.sql", False),
         (2, "0002_unused_ingest_method.sql", True),
+        (3, "0003_player_count_not_null.sql", True),
     )
     result = []
     for version, name, requires_foreign_keys_off in definitions:

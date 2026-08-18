@@ -14,10 +14,7 @@ from adcom_archive.timestamps import format_timestamp, utc_now
 
 MIGRATION_TABLE = "schema_migration"
 REQUIRED_TABLES = {MIGRATION_TABLE, "lte", "lte_player"}
-REQUIRED_INDEXES = {
-    "lte_player_player_observation_idx",
-    "lte_player_segment_idx",
-}
+REQUIRED_INDEXES: set[str] = set()
 REQUIRED_TRIGGERS = {
     "lte_unused_no_players_before_update",
     "lte_player_unused_before_insert",
@@ -57,6 +54,7 @@ def migrations() -> tuple[Migration, ...]:
         (1, "0001_initial.sql", False),
         (2, "0002_unused_ingest_method.sql", True),
         (3, "0003_player_count_not_null.sql", True),
+        (4, "0004_defer_secondary_indexes.sql", False),
     )
     result = []
     for version, name, requires_foreign_keys_off in definitions:

@@ -112,6 +112,14 @@ method-safety triggers. Every canonical ingestion method can provide a count:
 old CSV infers it from the maximum observed global rank, while positive
 missing-archive results supply the archived result's global count.
 
+Migration `0004` removes the provisional `(playerId, playerObservedAt)` and
+`(lteKey, segmentId, position)` secondary indexes before registration
+enrichment. No implemented command consumes them, `playerObservedAt` is mostly
+a file-mtime proxy in the historical corpus, and maintaining the segment index
+would add work while Stage 4 fills segment IDs. Post-enrichment replacements
+will be introduced in a later migration after their concrete queries and query
+plans are accepted.
+
 ## Permanent and operational databases
 
 The permanent database contains the archival facts in `lte` and `lte_player`. It is backed up, copied to the VPS, and retained indefinitely.

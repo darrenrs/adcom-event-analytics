@@ -61,13 +61,13 @@ class CliTests(unittest.TestCase):
                 with patch("sys.stdout", new_callable=io.StringIO) as output:
                     self.assertEqual(main(["db-init"]), 0)
                     initialized = json.loads(output.getvalue())
-                self.assertEqual(initialized["appliedMigrations"], [1, 2, 3])
+                self.assertEqual(initialized["appliedMigrations"], [1, 2, 3, 4])
                 self.assertTrue(database.is_file())
 
                 with patch("sys.stdout", new_callable=io.StringIO) as output:
                     self.assertEqual(main(["db-check"]), 0)
                     checked = json.loads(output.getvalue())
-                self.assertEqual(checked["migrationVersion"], 3)
+                self.assertEqual(checked["migrationVersion"], 4)
 
     def test_schedule_dry_run_then_real_sync(self) -> None:
         payload = json.loads(FIXTURE.read_text(encoding="utf-8"))

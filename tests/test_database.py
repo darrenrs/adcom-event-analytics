@@ -25,10 +25,10 @@ class DatabaseTests(unittest.TestCase):
             checked = check_database(path, verify_artifacts=False)
 
             self.assertTrue(first.created)
-            self.assertEqual(first.applied_versions, (1, 2, 3))
+            self.assertEqual(first.applied_versions, (1, 2, 3, 4))
             self.assertFalse(second.created)
             self.assertEqual(second.applied_versions, ())
-            self.assertEqual(checked.migration_version, 3)
+            self.assertEqual(checked.migration_version, 4)
 
             connection = connect_database(path)
             try:
@@ -75,7 +75,7 @@ class DatabaseTests(unittest.TestCase):
             connection.execute(
                 """
                 INSERT INTO schema_migration (version, name, sha256, appliedAt)
-                VALUES (4, 'future.sql', ?, '2026-01-01T00:00:00.000000Z')
+                VALUES (5, 'future.sql', ?, '2026-01-01T00:00:00.000000Z')
                 """,
                 ("0" * 64,),
             )
@@ -119,7 +119,7 @@ class DatabaseTests(unittest.TestCase):
                 connection.close()
 
             result = initialize_database(path)
-            self.assertEqual(result.applied_versions, (2, 3))
+            self.assertEqual(result.applied_versions, (2, 3, 4))
 
             connection = connect_database(path)
             try:
@@ -215,7 +215,7 @@ class DatabaseTests(unittest.TestCase):
                 connection.close()
 
             result = initialize_database(path)
-            self.assertEqual(result.applied_versions, (3,))
+            self.assertEqual(result.applied_versions, (3, 4))
 
             connection = connect_database(path)
             try:
@@ -248,6 +248,45 @@ class DatabaseTests(unittest.TestCase):
                         """,
                         (lte_key,),
                     )
+            finally:
+                connection.close()
+
+    def test_deferred_index_migration_drops_both_secondary_indexes(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            path = Path(temporary_directory) / "archive.sqlite"
+            available_migrations = migrations()
+            with patch(
+                "adcom_archive.database.migrations",
+                return_value=available_migrations[:3],
+            ):
+                initialize_database(path)
+
+            connection = connect_database(path)
+            try:
+                indexes_before = {
+                    row[0]
+                    for row in connection.execute(
+                        "SELECT name FROM sqlite_schema WHERE type='index'"
+                    )
+                }
+                self.assertIn("lte_player_player_observation_idx", indexes_before)
+                self.assertIn("lte_player_segment_idx", indexes_before)
+            finally:
+                connection.close()
+
+            result = initialize_database(path)
+            self.assertEqual(result.applied_versions, (4,))
+
+            connection = connect_database(path)
+            try:
+                indexes_after = {
+                    row[0]
+                    for row in connection.execute(
+                        "SELECT name FROM sqlite_schema WHERE type='index'"
+                    )
+                }
+                self.assertNotIn("lte_player_player_observation_idx", indexes_after)
+                self.assertNotIn("lte_player_segment_idx", indexes_after)
             finally:
                 connection.close()
 

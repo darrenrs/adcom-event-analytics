@@ -399,13 +399,15 @@ CREATE TABLE lte_player (
         )
     )
 ) STRICT, WITHOUT ROWID;
-
-CREATE INDEX lte_player_player_observation_idx
-    ON lte_player (playerId, playerObservedAt);
-
-CREATE INDEX lte_player_segment_idx
-    ON lte_player (lteKey, segmentId, position);
 ```
+
+The current schema has no user-created secondary index on `lte_player`.
+Migration `0004` removes the provisional player-observation and segment
+indexes before Stage 4 so bulk registration updates do not maintain indexes
+that no implemented command consumes. After enrichment, add workload-specific
+indexes under new names. Current candidates are a player-first identity index
+and a partial `(lteKey, segmentId, position)` index restricted to non-null
+segments; their final definitions remain subject to query-plan testing.
 
 #### `lte_player` field meanings
 

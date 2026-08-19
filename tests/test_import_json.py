@@ -161,7 +161,7 @@ class JsonIngestionTests(unittest.TestCase):
             self.assertEqual(players[0]["playermetaCustomDataAvatarId"], "fixture-avatar")
             self.assertEqual(players[0]["playermetaCustomDataLteRank"], 7)
             self.assertEqual(players[0]["customDataAccepted"], 1)
-            self.assertEqual(players[0]["lteRegistrationProcessed"], 0)
+            self.assertEqual(players[0]["lteRegistrationStatus"], 0)
             self.assertIsNone(players[0]["segmentId"])
             self.assertIsNone(players[1]["playermetaSequence"])
             self.assertEqual(players[1]["customDataAccepted"], 1)

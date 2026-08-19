@@ -324,7 +324,7 @@ segmentId                        = null
 segmentCategory                  = null
 segmentNumber                    = null
 segmentPositionReported          = null
-lteRegistrationProcessed        = 0
+lteRegistrationStatus           = 0
 lteRegistrationObservedAt       = null
 ```
 

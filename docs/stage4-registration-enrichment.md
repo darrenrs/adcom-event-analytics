@@ -1,12 +1,11 @@
-# Stage 4: Registration Enrichment Proposal
+# Stage 4: Registration Enrichment Specification
 
-Status: Planning; Stages 0-3 implemented and historical JSON/CSV data imported
+Status: Accepted for implementation; real API canary pending
 Last revised: 2026-08-17
 
-This is the working proposal for Stage 4 of the AdCom leaderboard archive.
-Requirements and acceptance criteria remain subject to review before
-implementation. Canonical field semantics remain in `docs/schema.md`; once
-accepted, this document will control the Stage 4 command and workflow details.
+This is the accepted Stage 4 implementation contract for the AdCom leaderboard
+archive. Canonical field semantics remain in `docs/schema.md`; this document
+controls the Stage 4 command, request, retry, and workflow details.
 
 Deferred archive work and related-repository risks are retained at the end for
 context. They are not part of Stage 4 and are not authorization for a general
@@ -26,54 +25,168 @@ Only urgent and blocking work should interrupt the active archive stage. The
 mission tracker remains maintenance-only. The existing leaderboard should be
 stabilized rather than deeply refactored.
 
-## Baseline Stage 4 requirements
+## Objective and scope
 
-### Registration enrichment
+Stage 4 enriches known historical participants by requesting:
 
-This is the next agreed implementation stage. It runs before missing-archived
-leaderboard reconstruction.
+```text
+/api/leaderboard/v3/project/adcom/leaderboards/{lteGuid}/players/{playerId}
+```
 
-- Write and review the Stage 4 proposal and acceptance criteria.
-- Select canonical rows with `lteRegistrationProcessed = 0` from the methods
-  that require registration enrichment. The imported database currently has
-  6,498,710 such player-LTE rows.
-- Use the LTE registration endpoint to obtain authoritative registration
-  timestamps and segment IDs.
-- Keep global position, player count, score, and ranked score authoritative
-  from the original full-board or CSV source. Log registration disagreements
-  without overwriting those values.
-- Treat the manually verified population differences in
-  `docs/known-player-count-discrepancies.md` as later API observations, not as
-  corrections to the saved historical populations.
-- Reparse the authoritative segment ID and clear an incompatible reported
-  segment position when the registration segment differs from the source.
-- Derive coherent segment positions after registration data is committed; do
-  not trust the original full-response segment rank.
-- Add a configurable global request rate, bounded concurrency, timeouts,
-  bounded exponential backoff, and explicit 429 handling. The earlier
-  200-requests-per-minute figure is not a default because the VPS is currently
-  receiving source-IP-specific 429 responses.
-- Commit small batches and resume from `lteRegistrationProcessed` without
-  repeating completed work.
-- Compute progress from canonical rows:
+It never requests individual `/results` for these known rows. Later API state
+can differ from the saved historical leaderboard after moderation, late backend
+changes, or archival corruption. Global position, player count, score, ranked
+score, and source-provided segment observations therefore remain authoritative
+from the saved JSON or CSV artifact.
 
-  ```text
-  processed registration rows / intended registration rows
-  ```
+The imported database currently contains 6,498,710 pending player-LTE rows.
+Stage 4 runs before missing-archive reconstruction and does not implement that
+later stage's two-request candidate workflow.
 
-- Provide a dry-run that reports intended LTEs and row counts without making
-  HTTP requests or changing the database.
-- Add mocked tests for positive data, successful `data: null`, 404/terminal
-  absence, 429, transient 5xx, timeout, conflicts, interruption, and resume.
-- Have the operator run a small real canary after automated tests pass. Do not
-  run the full real enrichment command automatically.
+Eligible LTEs have a completed fast ingestion, at least one player with
+`lteRegistrationStatus = 0`, and one of these methods:
 
-#### Decision to record in the Stage 4 proposal
+| Method | Registration fields written | Preserved source fields |
+|---|---|---|
+| `csvOldSchema` | `created`, `updated` | Segment ID/category/number and reported segment position |
+| `apiJsonIngest` / `apiJsonIngestDelayed` | `created`, `updated`, segment ID/category/number | Global result fields; reported segment position remains null |
+| `apiLive` / `apiLiveDelayed` | Same as imported JSON | Same as imported JSON |
 
-For an HTTP-success registration response whose `data` remains null, use a
-small bounded retry count, then mark the row terminally processed with nullable
-registration fields and emit a warning. A permanently null response must not
-prevent an LTE from ever completing enrichment.
+`csvNewSchema`, `missingArchived`, `unused`, and unclassified LTEs are excluded.
+The manually verified differences in
+`docs/known-player-count-discrepancies.md` are later observations rather than
+corrections to saved populations.
+
+## Per-player terminal state and conflicts
+
+`lteRegistrationStatus` is:
+
+```text
+0 = pending
+1 = registration found, including a usable response with conflicts
+2 = terminal absence or incomplete registration
+```
+
+Statuses 1 and 2 are terminal and set `lteRegistrationObservedAt`. A functional
+response missing either `created` or `updated` is status 2 after its retry, but
+all valid fields from that response are retained. A 404 or `data: null` stores
+no registration fields and becomes status 2 after its retry.
+
+Permanent `lte_registration_conflict` rows use these types:
+
+```text
+registration404
+registrationNull
+registrationTimestampMissing
+scoreMismatch
+segmentMismatch
+```
+
+404, null, and missing-timestamp conflicts have null expected/observed values.
+Score and segment conflicts store their saved and later returned values. A
+positive response compares integral `score` only; `rankedScore` is neither
+compared nor overwritten. An old-CSV segment mismatch is logged without
+changing any saved segment field. JSON/live segment data is populated because
+those methods have no source registration segment.
+
+## Command contract
+
+```text
+adcom-archive enrich-registration (--lte-guid GUID | --all)
+    [--limit TERMINAL_COMPLETIONS] [--no-write]
+```
+
+`--all` is explicit so the complete historical job cannot start accidentally.
+`--limit` applies across the selected scope and counts terminal completions,
+not request attempts. With no limit, the command processes the entire selected
+scope. `--no-write` performs real requests, parsing, validation, comparison,
+and reporting but changes no database or LTE lifecycle row.
+
+The command snapshots eligible LTEs and the progress denominator at startup,
+processes LTEs chronologically and players by `playerId`, and does not absorb
+new LTEs appearing during the run. It commits each 100 terminal results. A
+single process lock beside the database prevents concurrent enrichment jobs
+from bypassing the shared request budget.
+
+## Request and retry policy
+
+Defaults are configurable in `.env`:
+
+```dotenv
+ADCOM_ENRICHMENT_CONCURRENCY=4
+ADCOM_ENRICHMENT_REQUESTS_PER_SECOND=8
+ADCOM_ENRICHMENT_ABSENCE_RETRY_DELAY_SECONDS=5
+ADCOM_ENRICHMENT_RATE_LIMIT_RETRY_DELAY_SECONDS=5
+ADCOM_ENRICHMENT_TRANSIENT_RETRY_DELAY_SECONDS=60
+```
+
+`ADCOM_API_TIMEOUT_SECONDS` remains the shared per-attempt timeout.
+`ADCOM_CAPTURE_RETRY_DELAY_SECONDS` is unrelated and remains capture-only.
+
+Every player receives at most two total attempts:
+
+| First result | Coordination before second attempt | Second terminal behavior |
+|---|---|---|
+| 404, `data: null`, or missing timestamp | Failed worker waits 5 seconds | status 2 if repeated |
+| 429 | All workers pause 5 seconds | abort job if repeated |
+| 5xx, timeout, transport error, or malformed response | All workers pause 60 seconds | abort job if repeated |
+| Other 4xx, including 400/401/403 | No retry | abort job immediately |
+
+A valid second response succeeds regardless of the first result. There is no
+third attempt even when the two failures differ. A non-integral score, invalid
+timestamp, invalid field type, or invalid JSON is a malformed response.
+
+At the default eight request starts per second, 6,498,710 attempts require at
+least approximately 9 days 9 hours 39 minutes. Response latency above 0.5
+seconds, retries, pauses, commits, and restarts increase that duration.
+
+## LTE lifecycle, interruption, and resume
+
+`ingestEnrichmentStatus` is null, `queued`, `inProgress`, `error`, or
+`complete`:
+
+- null means not started or not applicable;
+- queued means selected but no request attempted;
+- inProgress begins with the LTE's first-ever request attempt;
+- complete means every intended player has status 1 or 2;
+- error is used only when an API, transport, or validation failure forces the
+  job to exit.
+
+`ingestEnrichmentDateStart` is never reset. On an error, the finish timestamp is
+the abort time and `ingestEnrichmentLastError` records the newest error. A retry
+clears the finish timestamp but preserves both the original start and last
+error; eventual completion also preserves that historical error. A clean
+`--limit` exit leaves an incomplete active LTE in progress.
+
+On Ctrl-C or service termination, stop scheduling new work, commit terminal
+results already received, leave the active LTE in progress, and exit safely.
+Intentional interruption never marks the LTE as error. Resume selects only
+status-0 players and never repeats committed terminal work.
+
+Progress is computed from canonical state:
+
+```text
+terminal registration rows / intended registration rows
+```
+
+Normal successes are summarized periodically. Absences, conflicts, retries,
+and failures use structured logs. Conflict rows and player updates commit in
+the same transaction.
+
+## Acceptance and operator canary
+
+Mocked tests cover positive mapping by method, 404, null, missing timestamps,
+score and segment conflicts, malformed responses, 429, 5xx, timeout, limits,
+no-write, batching, error lifecycle, exclusive locking, interruption, and
+resume. The complete real job is never run automatically.
+
+After automated acceptance, the operator runs:
+
+1. a limited `--no-write` canary;
+2. a limited real-write canary;
+3. an interruption/resume canary;
+4. the explicit `--all` job only after inspecting those results and adjusting
+   the request rate if necessary.
 
 ### Temporary index strategy
 
@@ -119,7 +232,7 @@ Begin only after registration enrichment is stable.
   checkpoints in the separate operational work database.
 - Request registration only for positive missing-result matches.
 - Compute live progress from the work database, joined to canonical
-  `lteRegistrationProcessed` for positive matches.
+  `lteRegistrationStatus` for positive matches.
 - Preserve a compact permanent summary for every missing-coverage run: LTE,
   candidate policy, candidate snapshot time, total, skipped, not found, found,
   incomplete/error counts, and run timestamps. Detailed negative checkpoints

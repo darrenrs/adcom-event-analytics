@@ -4,7 +4,7 @@ import io
 import json
 import unittest
 
-from adcom_archive.api import ApiError, fetch_schedule
+from adcom_archive.api import ApiError, build_registration_url, fetch_schedule
 
 
 API_BASE_URL = "https" + "://api.invalid"
@@ -23,6 +23,14 @@ class FakeResponse(io.BytesIO):
 
 
 class ApiTests(unittest.TestCase):
+    def test_registration_url_uses_exact_player_path(self) -> None:
+        self.assertEqual(
+            build_registration_url(API_BASE_URL, "LTE-GUID", "PLAYER-ID"),
+            API_BASE_URL
+            + "/api/leaderboard/v3/project/adcom/leaderboards/"
+            "LTE-GUID/players/PLAYER-ID",
+        )
+
     def test_schedule_request_uses_exact_path_header_and_timeout(self) -> None:
         requests = []
         payload = {"project": "adcom", "status": "ok", "data": []}

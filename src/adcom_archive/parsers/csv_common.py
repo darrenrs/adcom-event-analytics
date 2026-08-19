@@ -75,7 +75,7 @@ class CanonicalCsvPlayer:
     segment_category: str | None
     segment_number: int | None
     segment_position_reported: int | None
-    lte_registration_processed: int
+    lte_registration_status: int
     lte_registration_observed_at: str | None
 
 

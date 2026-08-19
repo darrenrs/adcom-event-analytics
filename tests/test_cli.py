@@ -61,13 +61,58 @@ class CliTests(unittest.TestCase):
                 with patch("sys.stdout", new_callable=io.StringIO) as output:
                     self.assertEqual(main(["db-init"]), 0)
                     initialized = json.loads(output.getvalue())
-                self.assertEqual(initialized["appliedMigrations"], [1, 2, 3, 4])
+                self.assertEqual(initialized["appliedMigrations"], [1, 2, 3, 4, 5])
                 self.assertTrue(database.is_file())
 
                 with patch("sys.stdout", new_callable=io.StringIO) as output:
                     self.assertEqual(main(["db-check"]), 0)
                     checked = json.loads(output.getvalue())
-                self.assertEqual(checked["migrationVersion"], 4)
+                self.assertEqual(checked["migrationVersion"], 5)
+
+    def test_enrichment_scope_and_limit_are_explicit(self) -> None:
+        parser_errors = (
+            ["enrich-registration"],
+            ["enrich-registration", "--all", "--lte-guid", "LTE"],
+            ["enrich-registration", "--all", "--limit", "0"],
+        )
+        for arguments in parser_errors:
+            with self.subTest(arguments=arguments), patch(
+                "sys.stderr", new_callable=io.StringIO
+            ), self.assertRaises(SystemExit) as raised:
+                main(arguments)
+            self.assertEqual(raised.exception.code, 2)
+
+    def test_enrichment_rejects_unknown_guid_after_lightweight_check(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            root = Path(temporary_directory)
+            write_env(root)
+            with working_directory(root), patch.dict(os.environ, {}, clear=True):
+                with patch("sys.stdout", new_callable=io.StringIO):
+                    self.assertEqual(main(["db-init"]), 0)
+                with patch(
+                    "adcom_archive.cli.check_database"
+                ) as database_check, patch(
+                    "sys.stdout", new_callable=io.StringIO
+                ) as output:
+                    self.assertEqual(
+                        main(
+                            [
+                                "enrich-registration",
+                                "--lte-guid",
+                                "YOUR-LTE-GUID",
+                                "--limit",
+                                "10",
+                                "--no-write",
+                            ]
+                        ),
+                        1,
+                    )
+                database_check.assert_called_once_with(
+                    root / "archive.sqlite",
+                    verify_artifacts=False,
+                    verify_integrity=False,
+                )
+                self.assertIn("not scheduled", json.loads(output.getvalue())["error"])
 
     def test_schedule_dry_run_then_real_sync(self) -> None:
         payload = json.loads(FIXTURE.read_text(encoding="utf-8"))

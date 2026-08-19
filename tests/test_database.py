@@ -25,10 +25,10 @@ class DatabaseTests(unittest.TestCase):
             checked = check_database(path, verify_artifacts=False)
 
             self.assertTrue(first.created)
-            self.assertEqual(first.applied_versions, (1, 2, 3, 4))
+            self.assertEqual(first.applied_versions, (1, 2, 3, 4, 5))
             self.assertFalse(second.created)
             self.assertEqual(second.applied_versions, ())
-            self.assertEqual(checked.migration_version, 4)
+            self.assertEqual(checked.migration_version, 5)
 
             connection = connect_database(path)
             try:
@@ -75,7 +75,7 @@ class DatabaseTests(unittest.TestCase):
             connection.execute(
                 """
                 INSERT INTO schema_migration (version, name, sha256, appliedAt)
-                VALUES (5, 'future.sql', ?, '2026-01-01T00:00:00.000000Z')
+                VALUES (6, 'future.sql', ?, '2026-01-01T00:00:00.000000Z')
                 """,
                 ("0" * 64,),
             )
@@ -119,7 +119,7 @@ class DatabaseTests(unittest.TestCase):
                 connection.close()
 
             result = initialize_database(path)
-            self.assertEqual(result.applied_versions, (2, 3, 4))
+            self.assertEqual(result.applied_versions, (2, 3, 4, 5))
 
             connection = connect_database(path)
             try:
@@ -215,7 +215,7 @@ class DatabaseTests(unittest.TestCase):
                 connection.close()
 
             result = initialize_database(path)
-            self.assertEqual(result.applied_versions, (3, 4))
+            self.assertEqual(result.applied_versions, (3, 4, 5))
 
             connection = connect_database(path)
             try:
@@ -275,7 +275,7 @@ class DatabaseTests(unittest.TestCase):
                 connection.close()
 
             result = initialize_database(path)
-            self.assertEqual(result.applied_versions, (4,))
+            self.assertEqual(result.applied_versions, (4, 5))
 
             connection = connect_database(path)
             try:
@@ -287,6 +287,121 @@ class DatabaseTests(unittest.TestCase):
                 }
                 self.assertNotIn("lte_player_player_observation_idx", indexes_after)
                 self.assertNotIn("lte_player_segment_idx", indexes_after)
+            finally:
+                connection.close()
+
+    def test_registration_enrichment_migration_preserves_progress_and_conflicts(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            path = Path(temporary_directory) / "archive.sqlite"
+            available_migrations = migrations()
+            with patch(
+                "adcom_archive.database.migrations",
+                return_value=available_migrations[:4],
+            ):
+                initialize_database(path)
+
+            connection = connect_database(path)
+            try:
+                connection.execute(
+                    """
+                    INSERT INTO lte (
+                        lteGuid, lteName, lteDateFrom, lteDateTo,
+                        ingestMethod, ingestFilePath, ingestFileSha256,
+                        ingestProcessStatus, ingestProcessDateStart,
+                        ingestProcessDateFinish, ingestEnrichmentStatus,
+                        ingestEnrichmentDateStart, ingestEnrichmentDateFinish,
+                        ingestEnrichmentLastError
+                    ) VALUES (
+                        'ENRICH-MIGRATION', 'fixture', '2026-01-01',
+                        '2026-01-02', 'csvOldSchema', '/tmp/source.csv', ?,
+                        'complete', '2026-01-02', '2026-01-02', 'error',
+                        '2026-01-03', '2026-01-04', 'old failure'
+                    )
+                    """,
+                    ("a" * 64,),
+                )
+                lte_key = connection.execute(
+                    "SELECT lteKey FROM lte WHERE lteGuid='ENRICH-MIGRATION'"
+                ).fetchone()[0]
+                connection.execute(
+                    """
+                    INSERT INTO lte_player (
+                        lteKey, playerId, position, playerCount, score,
+                        rankedScore, playerObservedAt,
+                        lteRegistrationProcessed, lteRegistrationObservedAt
+                    ) VALUES (?, 'PLAYER', 0, 1, 10, 10, 'observed', 1, 'later')
+                    """,
+                    (lte_key,),
+                )
+                connection.commit()
+            finally:
+                connection.close()
+
+            result = initialize_database(path)
+            self.assertEqual(result.applied_versions, (5,))
+
+            connection = connect_database(path)
+            try:
+                columns = {
+                    row["name"] for row in connection.execute(
+                        "PRAGMA table_info(lte_player)"
+                    )
+                }
+                self.assertIn("lteRegistrationStatus", columns)
+                self.assertNotIn("lteRegistrationProcessed", columns)
+                self.assertEqual(
+                    connection.execute(
+                        """
+                        SELECT lteRegistrationStatus FROM lte_player
+                        WHERE lteKey=? AND playerId='PLAYER'
+                        """,
+                        (lte_key,),
+                    ).fetchone()[0],
+                    1,
+                )
+                connection.execute(
+                    """
+                    UPDATE lte
+                    SET ingestEnrichmentStatus='inProgress',
+                        ingestEnrichmentDateFinish=NULL
+                    WHERE lteKey=?
+                    """,
+                    (lte_key,),
+                )
+                connection.execute(
+                    """
+                    UPDATE lte
+                    SET ingestEnrichmentStatus='complete',
+                        ingestEnrichmentDateFinish='2026-01-05'
+                    WHERE lteKey=?
+                    """,
+                    (lte_key,),
+                )
+                self.assertEqual(
+                    connection.execute(
+                        "SELECT ingestEnrichmentLastError FROM lte WHERE lteKey=?",
+                        (lte_key,),
+                    ).fetchone()[0],
+                    "old failure",
+                )
+                connection.execute(
+                    """
+                    INSERT INTO lte_registration_conflict (
+                        lteKey, playerId, conflictType, expectedValue,
+                        observedValue, observedAt, httpStatus
+                    ) VALUES (?, 'PLAYER', 'registration404', NULL, NULL, 'now', 404)
+                    """,
+                    (lte_key,),
+                )
+                with self.assertRaises(sqlite3.IntegrityError):
+                    connection.execute(
+                        """
+                        UPDATE lte_player
+                        SET lteRegistrationStatus=3
+                        WHERE lteKey=? AND playerId='PLAYER'
+                        """,
+                        (lte_key,),
+                    )
             finally:
                 connection.close()
 
@@ -365,7 +480,7 @@ class DatabaseTests(unittest.TestCase):
                         """
                         INSERT INTO lte_player (
                             lteKey, playerId, position, playerCount, score, rankedScore,
-                            playerObservedAt, lteRegistrationProcessed
+                            playerObservedAt, lteRegistrationStatus
                         ) VALUES (?, 'NO-OBSERVATION', 1, 2, 1, 1, 'observed', 1)
                         """,
                         (lte_key,),

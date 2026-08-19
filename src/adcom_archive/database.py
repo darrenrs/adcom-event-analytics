@@ -13,7 +13,12 @@ from adcom_archive.timestamps import format_timestamp, utc_now
 
 
 MIGRATION_TABLE = "schema_migration"
-REQUIRED_TABLES = {MIGRATION_TABLE, "lte", "lte_player"}
+REQUIRED_TABLES = {
+    MIGRATION_TABLE,
+    "lte",
+    "lte_player",
+    "lte_registration_conflict",
+}
 REQUIRED_INDEXES: set[str] = set()
 REQUIRED_TRIGGERS = {
     "lte_unused_no_players_before_update",
@@ -55,6 +60,7 @@ def migrations() -> tuple[Migration, ...]:
         (2, "0002_unused_ingest_method.sql", True),
         (3, "0003_player_count_not_null.sql", True),
         (4, "0004_defer_secondary_indexes.sql", False),
+        (5, "0005_registration_enrichment.sql", True),
     )
     result = []
     for version, name, requires_foreign_keys_off in definitions:
@@ -134,7 +140,12 @@ def initialize_database(path: Path) -> DatabaseInitResult:
         connection.close()
 
 
-def check_database(path: Path, *, verify_artifacts: bool) -> DatabaseCheckResult:
+def check_database(
+    path: Path,
+    *,
+    verify_artifacts: bool,
+    verify_integrity: bool = True,
+) -> DatabaseCheckResult:
     path = path.absolute()
     if not path.is_file():
         raise DatabaseError(f"database does not exist: {path}")
@@ -154,14 +165,16 @@ def check_database(path: Path, *, verify_artifacts: bool) -> DatabaseCheckResult
         if missing_triggers:
             raise DatabaseError("missing triggers: " + ", ".join(missing_triggers))
 
-        integrity_rows = connection.execute("PRAGMA integrity_check").fetchall()
-        if [row[0] for row in integrity_rows] != ["ok"]:
-            raise DatabaseError(
-                "integrity_check failed: " + "; ".join(row[0] for row in integrity_rows)
-            )
-        foreign_key_rows = connection.execute("PRAGMA foreign_key_check").fetchall()
-        if foreign_key_rows:
-            raise DatabaseError("foreign_key_check reported violations")
+        if verify_integrity:
+            integrity_rows = connection.execute("PRAGMA integrity_check").fetchall()
+            if [row[0] for row in integrity_rows] != ["ok"]:
+                raise DatabaseError(
+                    "integrity_check failed: "
+                    + "; ".join(row[0] for row in integrity_rows)
+                )
+            foreign_key_rows = connection.execute("PRAGMA foreign_key_check").fetchall()
+            if foreign_key_rows:
+                raise DatabaseError("foreign_key_check reported violations")
 
         artifacts_checked = 0
         if verify_artifacts:

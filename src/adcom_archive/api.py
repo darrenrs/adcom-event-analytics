@@ -37,6 +37,17 @@ def build_results_url(api_base_url: str, lte_guid: str, player_id: str) -> str:
     return f"{base}{path}?{query}"
 
 
+def build_registration_url(api_base_url: str, lte_guid: str, player_id: str) -> str:
+    validate_identifier("LTE GUID", lte_guid)
+    validate_identifier("player ID", player_id)
+    base = api_base_url.rstrip("/")
+    path = (
+        f"/api/leaderboard/v3/project/{PROJECT}/leaderboards/"
+        f"{quote(lte_guid, safe='')}/players/{quote(player_id, safe='')}"
+    )
+    return f"{base}{path}"
+
+
 def build_schedule_url(api_base_url: str) -> str:
     return f"{api_base_url.rstrip('/')}/api/leaderboard/v3/project/{PROJECT}/leaderboards"
 

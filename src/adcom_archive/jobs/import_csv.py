@@ -354,7 +354,7 @@ def _stage_csv(
             playermetaAuditUpdated, playerObservedAt,
             lteRegistrationCreated, lteRegistrationUpdated, segmentId,
             segmentCategory, segmentNumber, segmentPositionReported,
-            lteRegistrationProcessed, lteRegistrationObservedAt
+            lteRegistrationStatus, lteRegistrationObservedAt
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     """
     row_count = 0
@@ -432,15 +432,15 @@ def _create_staging_table(connection: sqlite3.Connection) -> None:
             segmentNumber INTEGER CHECK (segmentNumber IS NULL OR segmentNumber >= 0),
             segmentPositionReported INTEGER
                 CHECK (segmentPositionReported IS NULL OR segmentPositionReported >= 0),
-            lteRegistrationProcessed INTEGER NOT NULL
-                CHECK (lteRegistrationProcessed IN (0, 1)),
+            lteRegistrationStatus INTEGER NOT NULL
+                CHECK (lteRegistrationStatus IN (0, 1, 2)),
             lteRegistrationObservedAt TEXT,
             PRIMARY KEY (lteKey, playerId),
             UNIQUE (lteKey, position),
             CHECK (
-                (lteRegistrationProcessed = 0 AND lteRegistrationObservedAt IS NULL)
+                (lteRegistrationStatus = 0 AND lteRegistrationObservedAt IS NULL)
                 OR
-                (lteRegistrationProcessed = 1 AND lteRegistrationObservedAt IS NOT NULL)
+                (lteRegistrationStatus IN (1, 2) AND lteRegistrationObservedAt IS NOT NULL)
             )
         ) STRICT
         """
@@ -469,7 +469,7 @@ def _staging_values(
         player.segment_category,
         player.segment_number,
         player.segment_position_reported,
-        player.lte_registration_processed,
+        player.lte_registration_status,
         player.lte_registration_observed_at,
     )
 
@@ -589,7 +589,7 @@ def _merge_staged_players(
                 customDataAccepted, lteRegistrationCreated,
                 lteRegistrationUpdated, segmentId, segmentCategory,
                 segmentNumber, segmentPositionReported,
-                lteRegistrationProcessed, lteRegistrationObservedAt
+                lteRegistrationStatus, lteRegistrationObservedAt
             )
             SELECT
                 lteKey, playerId, position, playerCount, score, rankedScore,
@@ -598,7 +598,7 @@ def _merge_staged_players(
                 NULL, NULL, 0, lteRegistrationCreated,
                 lteRegistrationUpdated, segmentId, segmentCategory,
                 segmentNumber, segmentPositionReported,
-                lteRegistrationProcessed, lteRegistrationObservedAt
+                lteRegistrationStatus, lteRegistrationObservedAt
             FROM temp.csv_ingest_player
             WHERE lteKey = ?
             ORDER BY position

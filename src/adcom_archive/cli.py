@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
 import json
+import signal
 import sys
 from pathlib import Path
 from typing import Any, Sequence
@@ -16,6 +18,11 @@ from adcom_archive.database import (
     check_database,
     connect_database,
     initialize_database,
+)
+from adcom_archive.jobs.enrich_registration import (
+    EnrichmentCommandError,
+    EnrichmentPolicy,
+    enrich_registration,
 )
 from adcom_archive.jobs.import_csv import IngestCsvCommandError, ingest_csv_files
 from adcom_archive.jobs.import_json import IngestJsonCommandError, ingest_json_files
@@ -88,6 +95,29 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="validate and report without changing persistent database rows",
     )
+
+    enrichment_parser = subparsers.add_parser(
+        "enrich-registration",
+        help="enrich known LTE players from registration responses",
+    )
+    enrichment_scope = enrichment_parser.add_mutually_exclusive_group(required=True)
+    enrichment_scope.add_argument("--lte-guid")
+    enrichment_scope.add_argument(
+        "--all",
+        action="store_true",
+        help="process the startup snapshot of every eligible LTE",
+    )
+    enrichment_parser.add_argument(
+        "--limit",
+        type=_parse_positive_int,
+        metavar="TERMINAL_COMPLETIONS",
+        help="stop cleanly after this many terminal player completions",
+    )
+    enrichment_parser.add_argument(
+        "--no-write",
+        action="store_true",
+        help="make and validate real requests without changing the database",
+    )
     return parser
 
 
@@ -101,6 +131,7 @@ def main(arguments: Sequence[str] | None = None) -> int:
         "sync-schedule": _sync_schedule,
         "ingest-json": _ingest_json,
         "ingest-csv": _ingest_csv,
+        "enrich-registration": _enrich_registration,
     }
     try:
         return handlers[args.command](args)
@@ -113,6 +144,17 @@ def main(arguments: Sequence[str] | None = None) -> int:
     except IngestCsvCommandError as exc:
         emit_log("ingest_csv_command_failed", str(exc))
         return 2
+    except EnrichmentCommandError as exc:
+        _print_json(
+            {
+                "event": "registration_enrichment_failed",
+                "error": f"{type(exc).__name__}: {exc}",
+            }
+        )
+        return 1
+    except (KeyboardInterrupt, asyncio.CancelledError):
+        _print_json({"event": "registration_enrichment_interrupted"})
+        return 130
     except (ApiError, CaptureError, DatabaseError, ScheduleError, OSError, ValueError) as exc:
         emit_log(f"{args.command.replace('-', '_')}_failed", f"{type(exc).__name__}: {exc}")
         return 1
@@ -337,11 +379,105 @@ def _ingest_csv(args: argparse.Namespace) -> int:
     return 1 if result.files_failed else 0
 
 
+def _enrich_registration(args: argparse.Namespace) -> int:
+    config = load_config()
+    database_path = config.database_path()
+    check_database(
+        database_path,
+        verify_artifacts=False,
+        verify_integrity=False,
+    )
+    policy = EnrichmentPolicy(
+        concurrency=config.enrichment_concurrency(),
+        requests_per_second=config.enrichment_requests_per_second(),
+        timeout_seconds=config.api_timeout_seconds(),
+        absence_retry_delay_seconds=(
+            config.enrichment_absence_retry_delay_seconds()
+        ),
+        rate_limit_retry_delay_seconds=(
+            config.enrichment_rate_limit_retry_delay_seconds()
+        ),
+        transient_retry_delay_seconds=(
+            config.enrichment_transient_retry_delay_seconds()
+        ),
+    )
+    connection = connect_database(database_path)
+    try:
+        result = asyncio.run(
+            _run_enrichment_with_signals(
+                connection=connection,
+                database_path=database_path,
+                api_base_url=config.api_base_url(),
+                api_token=config.api_token(),
+                policy=policy,
+                lte_guid=args.lte_guid,
+                all_ltes=args.all,
+                limit=args.limit,
+                no_write=args.no_write,
+            )
+        )
+    finally:
+        connection.close()
+
+    _print_json(
+        {
+            "event": "registration_enrichment_complete",
+            "noWrite": result.no_write,
+            "requestedScope": result.requested_scope,
+            "ltesSelected": result.ltes_selected,
+            "intendedRows": result.intended_rows,
+            "terminalBefore": result.terminal_before,
+            "pendingAtStart": result.pending_at_start,
+            "terminalCompletions": result.terminal_completions,
+            "found": result.found,
+            "absentOrIncomplete": result.absent_or_incomplete,
+            "requestsAttempted": result.requests_attempted,
+            "conflicts": result.conflicts,
+            "ltesCompleted": result.ltes_completed,
+            "limitReached": result.limit_reached,
+        }
+    )
+    return 0
+
+
+async def _run_enrichment_with_signals(**kwargs):
+    loop = asyncio.get_running_loop()
+    task = asyncio.current_task()
+    signal_installed = False
+    if task is not None:
+        try:
+            loop.add_signal_handler(signal.SIGTERM, task.cancel)
+        except (NotImplementedError, RuntimeError, ValueError):
+            pass
+        else:
+            signal_installed = True
+    try:
+        return await enrich_registration(
+            **kwargs,
+            log=lambda event, message, error: emit_log(
+                event, message, error=error
+            ),
+        )
+    finally:
+        if signal_installed:
+            loop.remove_signal_handler(signal.SIGTERM)
+
+
 def _parse_cli_timestamp(value: str):
     try:
         return parse_timestamp(value)
     except ValueError as exc:
         raise argparse.ArgumentTypeError(str(exc)) from exc
+
+
+def _parse_positive_int(value: str) -> int:
+    try:
+        parsed = int(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("must be an integer") from exc
+    if parsed <= 0:
+        raise argparse.ArgumentTypeError("must be positive")
+    return parsed
 
 
 def _print_json(value: dict[str, Any]) -> None:

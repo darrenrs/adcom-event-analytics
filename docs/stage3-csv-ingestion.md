@@ -315,7 +315,7 @@ segmentId                        <- normalized leaderboard_segment.segmentId
 segmentCategory                  <- parsed from segmentId and lteName
 segmentNumber                    <- parsed from segmentId
 segmentPositionReported          <- leaderboard_segment.position - 1
-lteRegistrationProcessed         = 0
+lteRegistrationStatus            = 0
 lteRegistrationObservedAt        = null
 ```
 
@@ -365,7 +365,7 @@ segmentId                        <- normalized divisionId
 segmentCategory                  <- parsed from segmentId and lteName
 segmentNumber                    <- parsed from segmentId
 segmentPositionReported          <- normalized divisionRank - 1
-lteRegistrationProcessed         = 1
+lteRegistrationStatus            = 1
 lteRegistrationObservedAt        <- file mtime proxy
 ```
 
@@ -613,11 +613,11 @@ containing the accepted Stage 2 imports.
    import against the disposable database.
 4. Require exactly 19,331,794 inserted rows: 15,611,474 new and 3,720,320 old.
 5. Require every new row to have non-null coherent `playerCount`,
-   `lteRegistrationProcessed = 1`, and non-null
+   `lteRegistrationStatus = 1`, and non-null
    `lteRegistrationObservedAt`.
 6. Require every old row to have the LTE's maximum observed one-based global
    rank as `playerCount`,
-   `lteRegistrationProcessed = 0`, and null
+   `lteRegistrationStatus = 0`, and null
    `lteRegistrationObservedAt`.
 7. Require all CSV rows to have `customDataAccepted = 0` and null custom fields.
 8. Require the old selection to retain 242 total global-position gaps without

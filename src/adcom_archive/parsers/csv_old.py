@@ -90,6 +90,6 @@ def parse_old_row(
         segment_category=parts.category,
         segment_number=parts.number,
         segment_position_reported=segment_position,
-        lte_registration_processed=0,
+        lte_registration_status=0,
         lte_registration_observed_at=None,
     )

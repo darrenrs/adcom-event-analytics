@@ -1,7 +1,7 @@
-# Provisional Implementation Plan
+# Implementation Plan
 
-Status: Stages 1-3 implemented; Stage 3 operator import pending
-Last revised: 2026-08-14
+Status: Stages 1-4 implemented; Stage 4 real API canary pending
+Last revised: 2026-08-17
 
 This document describes the planned Python organization and delivery order. The canonical data semantics remain in `docs/schema.md`.
 
@@ -120,13 +120,27 @@ would add work while Stage 4 fills segment IDs. Post-enrichment replacements
 will be introduced in a later migration after their concrete queries and query
 plans are accepted.
 
+Migration `0005` prepares registration enrichment. It renames the per-player
+checkpoint to `lteRegistrationStatus`, adds terminal status 2, adds the
+`queued` LTE lifecycle state, preserves historical enrichment errors across
+resume/completion, and creates `lte_registration_conflict`. The migration
+rebuilds the two canonical tables and intentionally does not restore either
+deferred secondary index.
+
 ## Permanent and operational databases
 
 The permanent database contains the archival facts in `lte` and `lte_player`. It is backed up, copied to the VPS, and retained indefinitely.
 
-A work database is not required for initial file ingestion or the emergency capture. It becomes useful later for operations whose attempted inputs do not always create permanent participant rows, especially missing-archive candidate probes. It may also retain retry scheduling while a long enrichment job is in progress. Its contents are operational checkpoints rather than historical facts and may be discarded after the corresponding migration is verified.
+A work database is not required for initial file ingestion, emergency capture,
+or known-player registration enrichment. It becomes useful later for
+operations whose attempted inputs do not always create permanent participant
+rows, especially missing-archive candidate probes. Its contents are
+operational checkpoints rather than historical facts and may be discarded
+after the corresponding migration is verified.
 
-Known-player registration progress remains represented canonically by `lte_player.lteRegistrationProcessed`. The exact need for a general registration-retry table will be decided together with the null-registration retry policy.
+Known-player registration progress is represented canonically by
+`lte_player.lteRegistrationStatus`; terminal conflicts are retained in
+`lte_registration_conflict`. Stage 4 needs no registration work table.
 
 ## Configuration shape
 
@@ -141,11 +155,19 @@ ADCOM_API_TOKEN=REPLACE_WITH_API_TOKEN
 ADCOM_API_TIMEOUT_SECONDS=30
 ADCOM_ANCHOR_PLAYER_IDS=REPLACE_WITH_FIRST_PLAYER_ID,REPLACE_WITH_SECOND_PLAYER_ID
 ADCOM_CAPTURE_RETRY_DELAY_SECONDS=3
+ADCOM_ENRICHMENT_CONCURRENCY=4
+ADCOM_ENRICHMENT_REQUESTS_PER_SECOND=8
+ADCOM_ENRICHMENT_ABSENCE_RETRY_DELAY_SECONDS=5
+ADCOM_ENRICHMENT_RATE_LIMIT_RETRY_DELAY_SECONDS=5
+ADCOM_ENRICHMENT_TRANSIENT_RETRY_DELAY_SECONDS=60
 ```
 
 The schedule endpoint is the fixed path `/api/leaderboard/v3/project/adcom/leaderboards` under the configured API base URL. API origins, tokens, timeouts, retry delays, and anchor IDs are not command-line parameters. `capture-file --output-directory` is the intentional override for one-off artifacts.
 
-API rate and concurrency configuration remain undecided until the recently changed backend limits are tested. Earlier figures such as 200 requests per minute are planning examples, not defaults.
+Stage 4 starts with four concurrent connections and a shared eight-request-per-
+second start rate. The operator may lower these environment settings after the
+real canary; the exact retry policy is in
+`docs/stage4-registration-enrichment.md`.
 
 ## Logging
 
@@ -186,14 +208,23 @@ source-specific staging and validation. The full private dry-run accepted all
 207 files and 19,331,794 rows. Only the operator will run the non-dry-run
 command.
 
-### Stage 3 and later
+### Stage 4: registration enrichment
 
-The order after parser validation remains intentionally open. Expected later work includes local full migration, registration enrichment, missing-archive reconstruction, continual schedule-driven capture, deployment hardening, and systemd supervision.
+Implemented the bounded asynchronous registration client, permanent conflict
+records, method-specific writes, resumable canonical checkpoints, process
+locking, clean terminal-completion limits, no-write validation, and safe
+Ctrl-C/SIGTERM flushing. The accepted contract and canary sequence are in
+`docs/stage4-registration-enrichment.md`.
+
+### Later stages
+
+Expected later work includes missing-archive reconstruction, continual
+schedule-driven capture, deployment hardening, post-enrichment index design,
+and systemd supervision.
 
 ## Decisions still required before later stages
 
-1. Measured request-rate and concurrency limits.
-2. Terminal handling of successful registration responses containing `data: null`.
-3. Candidate and retry checkpoint schema in the operational work database.
+1. Measured Stage 4 rate/concurrency adjustments after the real API canary.
+2. Missing-archive candidate policy and its operational checkpoint schema.
+3. Post-enrichment secondary-index identities based on accepted queries/plans.
 4. Whether source replacement is ever needed after initial migration.
-5. CSV fixture cases and expected validation results for Stage 3.

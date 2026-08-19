@@ -26,6 +26,11 @@ class ConfigTests(unittest.TestCase):
             )
             self.assertEqual(config.api_timeout_seconds(), 15)
             self.assertEqual(config.anchor_player_ids(), ("FIRST", "SECOND"))
+            self.assertEqual(config.enrichment_concurrency(), 4)
+            self.assertEqual(config.enrichment_requests_per_second(), 8)
+            self.assertEqual(config.enrichment_absence_retry_delay_seconds(), 5)
+            self.assertEqual(config.enrichment_rate_limit_retry_delay_seconds(), 5)
+            self.assertEqual(config.enrichment_transient_retry_delay_seconds(), 60)
 
     def test_missing_env_is_an_error(self) -> None:
         with tempfile.TemporaryDirectory() as temporary_directory:
@@ -87,6 +92,19 @@ class ConfigTests(unittest.TestCase):
                 config.api_token()
             with self.assertRaisesRegex(ConfigError, "placeholder"):
                 config.anchor_player_ids()
+
+    def test_enrichment_policy_values_must_be_positive(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            root = Path(temporary_directory)
+            (root / ".env").write_text(
+                "ADCOM_ENRICHMENT_CONCURRENCY=0\n"
+                "ADCOM_ENRICHMENT_REQUESTS_PER_SECOND=not-a-number\n"
+            )
+            config = load_config(project_root=root, environ={})
+            with self.assertRaisesRegex(ConfigError, "positive integer"):
+                config.enrichment_concurrency()
+            with self.assertRaisesRegex(ConfigError, "must be a number"):
+                config.enrichment_requests_per_second()
 
 
 if __name__ == "__main__":

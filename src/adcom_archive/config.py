@@ -63,6 +63,42 @@ class Config:
             "ADCOM_CAPTURE_RETRY_DELAY_SECONDS",
         )
 
+    def enrichment_concurrency(self) -> int:
+        return _positive_int(
+            self.values.get("ADCOM_ENRICHMENT_CONCURRENCY", "4"),
+            "ADCOM_ENRICHMENT_CONCURRENCY",
+        )
+
+    def enrichment_requests_per_second(self) -> float:
+        return _positive_float(
+            self.values.get("ADCOM_ENRICHMENT_REQUESTS_PER_SECOND", "8"),
+            "ADCOM_ENRICHMENT_REQUESTS_PER_SECOND",
+        )
+
+    def enrichment_absence_retry_delay_seconds(self) -> float:
+        return _positive_float(
+            self.values.get(
+                "ADCOM_ENRICHMENT_ABSENCE_RETRY_DELAY_SECONDS", "5"
+            ),
+            "ADCOM_ENRICHMENT_ABSENCE_RETRY_DELAY_SECONDS",
+        )
+
+    def enrichment_rate_limit_retry_delay_seconds(self) -> float:
+        return _positive_float(
+            self.values.get(
+                "ADCOM_ENRICHMENT_RATE_LIMIT_RETRY_DELAY_SECONDS", "5"
+            ),
+            "ADCOM_ENRICHMENT_RATE_LIMIT_RETRY_DELAY_SECONDS",
+        )
+
+    def enrichment_transient_retry_delay_seconds(self) -> float:
+        return _positive_float(
+            self.values.get(
+                "ADCOM_ENRICHMENT_TRANSIENT_RETRY_DELAY_SECONDS", "60"
+            ),
+            "ADCOM_ENRICHMENT_TRANSIENT_RETRY_DELAY_SECONDS",
+        )
+
     def anchor_player_ids(self) -> tuple[str, ...]:
         raw = self._required("ADCOM_ANCHOR_PLAYER_IDS")
         values = tuple(part.strip() for part in raw.split(","))
@@ -147,4 +183,14 @@ def _positive_float(value: str, name: str) -> float:
         raise ConfigError(f"{name} must be a number") from exc
     if not 0 < parsed < float("inf"):
         raise ConfigError(f"{name} must be a positive finite number")
+    return parsed
+
+
+def _positive_int(value: str, name: str) -> int:
+    try:
+        parsed = int(value)
+    except ValueError as exc:
+        raise ConfigError(f"{name} must be an integer") from exc
+    if parsed <= 0:
+        raise ConfigError(f"{name} must be a positive integer")
     return parsed

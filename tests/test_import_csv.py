@@ -222,7 +222,7 @@ class CsvIngestionTests(unittest.TestCase):
             self.assertIsNone(old_players[1]["segmentId"])
             self.assertIsNone(old_players[1]["segmentPositionReported"])
             self.assertTrue(
-                all(row["lteRegistrationProcessed"] == 0 for row in old_players)
+                all(row["lteRegistrationStatus"] == 0 for row in old_players)
             )
 
             new_players = connection.execute(
@@ -245,7 +245,7 @@ class CsvIngestionTests(unittest.TestCase):
                 "2024-01-01T00:00:00.123456Z",
             )
             self.assertTrue(
-                all(row["lteRegistrationProcessed"] == 1 for row in new_players)
+                all(row["lteRegistrationStatus"] == 1 for row in new_players)
             )
             self.assertTrue(all(row["customDataAccepted"] == 0 for row in new_players))
 

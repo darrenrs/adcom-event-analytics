@@ -145,7 +145,9 @@ CREATE TABLE lte (
     ingestEnrichmentStatus TEXT
         CHECK (
             ingestEnrichmentStatus IS NULL OR
-            ingestEnrichmentStatus IN ('inProgress', 'error', 'complete')
+            ingestEnrichmentStatus IN (
+                'queued', 'inProgress', 'error', 'complete'
+            )
         ),
     ingestEnrichmentDateStart TEXT,
     ingestEnrichmentDateFinish TEXT,
@@ -205,10 +207,16 @@ CREATE TABLE lte (
         )
         OR
         (
+            ingestEnrichmentStatus = 'queued'
+            AND ingestEnrichmentDateStart IS NULL
+            AND ingestEnrichmentDateFinish IS NULL
+            AND ingestEnrichmentLastError IS NULL
+        )
+        OR
+        (
             ingestEnrichmentStatus = 'inProgress'
             AND ingestEnrichmentDateStart IS NOT NULL
             AND ingestEnrichmentDateFinish IS NULL
-            AND ingestEnrichmentLastError IS NULL
         )
         OR
         (
@@ -222,7 +230,6 @@ CREATE TABLE lte (
             ingestEnrichmentStatus = 'complete'
             AND ingestEnrichmentDateStart IS NOT NULL
             AND ingestEnrichmentDateFinish IS NOT NULL
-            AND ingestEnrichmentLastError IS NULL
         )
     ),
 
@@ -295,18 +302,19 @@ CREATE TABLE lte (
 | `ingestProcessDateFinish` | When the current fast-process run ended as `complete` or `error` |
 | `ingestProcessLastError` | Most recent terminal fast-process error; cleared on retry/success |
 | `ingestEnrichmentStatus` | State of the method-specific per-player request phase |
-| `ingestEnrichmentDateStart` | When the current enrichment run entered `inProgress` |
-| `ingestEnrichmentDateFinish` | When the current enrichment run ended as `complete` or `error` |
-| `ingestEnrichmentLastError` | Most recent terminal enrichment error; cleared on retry/success |
+| `ingestEnrichmentDateStart` | First-ever registration request attempt for this LTE; preserved across resume and retry |
+| `ingestEnrichmentDateFinish` | Most recent terminal `complete` or `error` time; cleared while work resumes |
+| `ingestEnrichmentLastError` | Most recent forced-exit enrichment error; preserved as history after retry/success |
 
 Status rules:
 
 - `NULL`: not started or not applicable.
-- `inProgress`: start populated, finish null.
+- `queued`: selected for enrichment but no request attempted; timestamps remain null.
+- `inProgress`: original start populated, finish null; historical enrichment error may remain populated.
 - `complete` or `error`: start and finish populated.
 - Transient retries inside one run do not reset the phase start.
 - A service restart resumes an `inProgress` phase without replacing its original start.
-- Explicitly retrying an `error` phase starts a new run, replaces its start, clears its finish, and clears its last error. Detailed previous attempts remain in structured logs.
+- Explicitly retrying an `error` phase preserves the original start and error text while clearing the finish timestamp. Completion preserves that historical error text.
 
 `ingestFilePath` and `ingestFileSha256` are eventually required for every completed fast process, including `apiLive` and `apiLiveDelayed`. They remain null for `unused` and `missingArchived`, neither of which has a full-board artifact.
 
@@ -366,8 +374,8 @@ CREATE TABLE lte_player (
         ),
 
     -- Crash-safe registration enrichment
-    lteRegistrationProcessed INTEGER NOT NULL DEFAULT 0
-        CHECK (lteRegistrationProcessed IN (0, 1)),
+    lteRegistrationStatus INTEGER NOT NULL DEFAULT 0
+        CHECK (lteRegistrationStatus IN (0, 1, 2)),
     lteRegistrationObservedAt TEXT,
 
     PRIMARY KEY (lteKey, playerId),
@@ -379,12 +387,12 @@ CREATE TABLE lte_player (
 
     CHECK (
         (
-            lteRegistrationProcessed = 0
+            lteRegistrationStatus = 0
             AND lteRegistrationObservedAt IS NULL
         )
         OR
         (
-            lteRegistrationProcessed = 1
+            lteRegistrationStatus IN (1, 2)
             AND lteRegistrationObservedAt IS NOT NULL
         )
     ),
@@ -427,12 +435,49 @@ segments; their final definitions remain subject to query-plan testing.
 | `customDataAccepted` | Ternary custom-data handling result: accepted, rejected, or pending |
 | `lteRegistrationCreated` | Creation/join time of this player's registration in this LTE |
 | `lteRegistrationUpdated` | Last backend update of this player's registration in this LTE |
-| `segmentId` | Authoritative raw segment ID from the best available registration source |
+| `segmentId` | Raw segment ID from the saved source for CSV methods, or later registration for JSON/live methods |
 | `segmentCategory` | Parsed category between `lteName` and the final colon |
 | `segmentNumber` | Parsed integer after the final colon |
 | `segmentPositionReported` | Preserved API/CSV value known to be internally inconsistent |
-| `lteRegistrationProcessed` | Whether registration input reached a terminal processed result |
+| `lteRegistrationStatus` | Registration state: 0 pending, 1 found (including conflicts), 2 terminal absence/incomplete registration |
 | `lteRegistrationObservedAt` | Time the committed registration record was observed |
+
+### `lte_registration_conflict`
+
+```sql
+CREATE TABLE lte_registration_conflict (
+    lteKey INTEGER NOT NULL,
+    playerId TEXT NOT NULL,
+    conflictType TEXT NOT NULL
+        CHECK (conflictType IN (
+            'registration404',
+            'registrationNull',
+            'registrationTimestampMissing',
+            'scoreMismatch',
+            'segmentMismatch'
+        )),
+    expectedValue TEXT,
+    observedValue TEXT,
+    observedAt TEXT NOT NULL,
+    httpStatus INTEGER NOT NULL CHECK (httpStatus BETWEEN 100 AND 599),
+
+    PRIMARY KEY (lteKey, playerId, conflictType),
+    FOREIGN KEY (lteKey, playerId)
+        REFERENCES lte_player(lteKey, playerId)
+        ON DELETE CASCADE,
+
+    CHECK (
+        conflictType IN ('scoreMismatch', 'segmentMismatch')
+        OR (expectedValue IS NULL AND observedValue IS NULL)
+    )
+) STRICT, WITHOUT ROWID;
+```
+
+This table preserves terminal differences between saved historical source data
+and the later registration observation. Score and old-CSV segment mismatches
+store saved/returned values while the canonical saved fields remain unchanged.
+404, null-data, and missing-timestamp rows store null expected/observed values.
+The conflict and corresponding terminal player status commit atomically.
 
 ### Timestamp semantics
 
@@ -444,7 +489,7 @@ The timestamps deliberately describe different clocks and historical layers.
 | `lteDateTo` | Schedule API | Scheduled LTE end |
 | `ingestProcessDateStart` | Local system | Start of current fast-process run |
 | `ingestProcessDateFinish` | Local system | Terminal finish of current fast-process run |
-| `ingestEnrichmentDateStart` | Local system | Start of current per-player enrichment run |
+| `ingestEnrichmentDateStart` | Local system | First-ever registration request attempt for the LTE |
 | `ingestEnrichmentDateFinish` | Local system | Terminal finish of current enrichment run |
 | `playermetaAuditCreated` | Game backend | Creation of game-wide player metadata/account record |
 | `playermetaAuditUpdated` | Game backend | Latest game-wide update claimed at observation time |
@@ -562,7 +607,7 @@ lteRegistrationCreated         <- dateJoined
 lteRegistrationUpdated         <- dateUpdated
 segmentId                      <- divisionId
 segmentPositionReported        <- divisionRank - 1 for a real division
-lteRegistrationProcessed       <- true
+lteRegistrationStatus          <- 1
 lteRegistrationObservedAt      <- source file mtime proxy
 ```
 
@@ -592,7 +637,7 @@ customDataAccepted             <- false
 
 segmentId                      <- leaderboard_segment.segmentId
 segmentPositionReported        <- leaderboard_segment.position - 1
-lteRegistrationProcessed       <- false
+lteRegistrationStatus          <- 0
 lteRegistrationObservedAt      <- NULL
 ```
 

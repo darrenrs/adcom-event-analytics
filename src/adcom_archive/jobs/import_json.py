@@ -467,7 +467,7 @@ def _merge_staged_players(
                 customDataAccepted, lteRegistrationCreated,
                 lteRegistrationUpdated, segmentId, segmentCategory,
                 segmentNumber, segmentPositionReported,
-                lteRegistrationProcessed, lteRegistrationObservedAt
+                lteRegistrationStatus, lteRegistrationObservedAt
             )
             SELECT
                 lteKey, playerId, position, playerCount, score, rankedScore,

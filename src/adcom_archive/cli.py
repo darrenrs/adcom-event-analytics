@@ -10,7 +10,7 @@ import sys
 from pathlib import Path
 from typing import Any, Sequence
 
-from adcom_archive.api import ApiError, build_results_url, fetch_schedule
+from adcom_archive.api import ApiError, build_results_url
 from adcom_archive.capture import CaptureError, capture_with_retries, emit_log
 from adcom_archive.config import ConfigError, load_config
 from adcom_archive.database import (
@@ -24,9 +24,14 @@ from adcom_archive.jobs.enrich_registration import (
     EnrichmentPolicy,
     enrich_registration,
 )
+from adcom_archive.jobs.capture_scheduled import (
+    ScheduledCaptureError,
+    ScheduledCaptureInterrupted,
+    run_scheduled_capture,
+)
 from adcom_archive.jobs.import_csv import IngestCsvCommandError, ingest_csv_files
 from adcom_archive.jobs.import_json import IngestJsonCommandError, ingest_json_files
-from adcom_archive.schedule import ScheduleError, parse_schedule_response, sync_schedule
+from adcom_archive.schedule import ScheduleError, refresh_schedule
 from adcom_archive.timestamps import format_timestamp, parse_timestamp
 
 
@@ -49,6 +54,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--print-url",
         action="store_true",
         help="print candidate request URLs and exit without making a request",
+    )
+
+    subparsers.add_parser(
+        "capture-scheduled",
+        help="continually synchronize the LTE schedule and capture each LTE",
     )
 
     subparsers.add_parser("db-init", help="initialize or migrate the archive database")
@@ -126,6 +136,7 @@ def main(arguments: Sequence[str] | None = None) -> int:
     args = parser.parse_args(arguments)
     handlers = {
         "capture-file": _capture_file,
+        "capture-scheduled": _capture_scheduled,
         "db-init": _db_init,
         "db-check": _db_check,
         "sync-schedule": _sync_schedule,
@@ -152,10 +163,22 @@ def main(arguments: Sequence[str] | None = None) -> int:
             }
         )
         return 1
-    except (KeyboardInterrupt, asyncio.CancelledError):
-        _print_json({"event": "registration_enrichment_interrupted"})
+    except (KeyboardInterrupt, asyncio.CancelledError, ScheduledCaptureInterrupted):
+        event = {
+            "capture-scheduled": "scheduled_capture_interrupted",
+            "enrich-registration": "registration_enrichment_interrupted",
+        }.get(args.command, f"{args.command.replace('-', '_')}_interrupted")
+        _print_json({"event": event})
         return 130
-    except (ApiError, CaptureError, DatabaseError, ScheduleError, OSError, ValueError) as exc:
+    except (
+        ApiError,
+        CaptureError,
+        DatabaseError,
+        ScheduleError,
+        ScheduledCaptureError,
+        OSError,
+        ValueError,
+    ) as exc:
         emit_log(f"{args.command.replace('-', '_')}_failed", f"{type(exc).__name__}: {exc}")
         return 1
 
@@ -202,6 +225,26 @@ def _capture_file(args: argparse.Namespace) -> int:
     return 0
 
 
+def _capture_scheduled(args: argparse.Namespace) -> int:
+    config = load_config()
+    database_path = config.database_path()
+    check_database(
+        database_path,
+        verify_artifacts=False,
+        verify_integrity=False,
+    )
+    run_scheduled_capture(
+        database_path=database_path,
+        output_directory=config.raw_capture_directory(),
+        api_base_url=config.api_base_url(),
+        api_token=config.api_token(),
+        timeout_seconds=config.api_timeout_seconds(),
+        player_ids=config.anchor_player_ids(),
+        capture_retry_delay_seconds=config.capture_retry_delay_seconds(),
+    )
+    return 0
+
+
 def _db_init(args: argparse.Namespace) -> int:
     config = load_config()
     result = initialize_database(config.database_path())
@@ -236,15 +279,15 @@ def _sync_schedule(args: argparse.Namespace) -> int:
     config = load_config()
     database_path = config.database_path()
     check_database(database_path, verify_artifacts=False)
-    payload = fetch_schedule(
-        api_base_url=config.api_base_url(),
-        api_token=config.api_token(),
-        timeout_seconds=config.api_timeout_seconds(),
-    )
-    records = parse_schedule_response(payload)
     connection = connect_database(database_path)
     try:
-        result = sync_schedule(connection, records, dry_run=args.dry_run)
+        result = refresh_schedule(
+            connection,
+            api_base_url=config.api_base_url(),
+            api_token=config.api_token(),
+            timeout_seconds=config.api_timeout_seconds(),
+            dry_run=args.dry_run,
+        )
     finally:
         connection.close()
     _print_json(

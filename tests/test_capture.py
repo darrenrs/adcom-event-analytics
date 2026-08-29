@@ -13,7 +13,10 @@ from unittest.mock import patch
 
 from adcom_archive.api import build_results_url
 from adcom_archive.capture import (
+    AllAnchorsUnavailable,
+    CaptureDeadlineReached,
     CaptureResult,
+    ExistingArtifactError,
     TerminalCaptureError,
     capture_once,
     capture_with_retries,
@@ -317,7 +320,9 @@ class CaptureTests(unittest.TestCase):
                     output_directory / f"{LTE_GUID}_{timestamp}.json.gz", "wb"
                 ) as artifact:
                     artifact.write(valid_payload())
-            with self.assertRaisesRegex(Exception, "multiple final artifacts"):
+            with self.assertRaisesRegex(
+                ExistingArtifactError, "multiple final artifacts"
+            ):
                 capture_once(
                     lte_guid=LTE_GUID,
                     player_id=PLAYER_ID,
@@ -326,6 +331,120 @@ class CaptureTests(unittest.TestCase):
                     api_base_url=API_BASE_URL,
                     timeout_seconds=15,
                 )
+
+    def test_all_anchor_404_and_deadline_are_distinct_terminal_results(self) -> None:
+        before_deadline = datetime(
+            2026, 8, 11, 15, 59, 59, tzinfo=timezone.utc
+        )
+        deadline = datetime(2026, 8, 11, 16, 0, 0, tzinfo=timezone.utc)
+        requests = []
+
+        def unavailable(request: object, timeout: float) -> FakeResponse:
+            requests.append(request.full_url)
+            return FakeResponse(b"", status=404)
+
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            with self.assertRaises(AllAnchorsUnavailable):
+                capture_with_retries(
+                    lte_guid=LTE_GUID,
+                    player_ids=(PLAYER_ID, SECOND_PLAYER_ID),
+                    api_token=API_TOKEN,
+                    output_directory=Path(temporary_directory),
+                    api_base_url=API_BASE_URL,
+                    timeout_seconds=15,
+                    retry_until=deadline,
+                    retry_delay_seconds=1,
+                    log=lambda event, message: None,
+                    retry_clock=lambda: before_deadline,
+                    opener=unavailable,
+                )
+        self.assertEqual(len(requests), 2)
+
+        requests.clear()
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            with self.assertRaises(CaptureDeadlineReached):
+                capture_with_retries(
+                    lte_guid=LTE_GUID,
+                    player_ids=(PLAYER_ID, SECOND_PLAYER_ID),
+                    api_token=API_TOKEN,
+                    output_directory=Path(temporary_directory),
+                    api_base_url=API_BASE_URL,
+                    timeout_seconds=15,
+                    retry_until=deadline,
+                    retry_delay_seconds=1,
+                    log=lambda event, message: None,
+                    retry_clock=lambda: deadline,
+                    opener=unavailable,
+                )
+        self.assertEqual(requests, [])
+
+    def test_invalid_existing_artifact_is_not_retried(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            output_directory = Path(temporary_directory)
+            (output_directory / f"{LTE_GUID}_20260811T160000Z.json.gz").write_bytes(
+                b"invalid"
+            )
+            sleeps = []
+            with self.assertRaises(ExistingArtifactError):
+                capture_with_retries(
+                    lte_guid=LTE_GUID,
+                    player_ids=(PLAYER_ID,),
+                    api_token=API_TOKEN,
+                    output_directory=output_directory,
+                    api_base_url=API_BASE_URL,
+                    timeout_seconds=15,
+                    retry_until=datetime(
+                        2026, 8, 11, 17, 0, 0, tzinfo=timezone.utc
+                    ),
+                    retry_delay_seconds=1,
+                    log=lambda event, message: None,
+                    retry_clock=lambda: datetime(
+                        2026, 8, 11, 16, 0, 0, tzinfo=timezone.utc
+                    ),
+                    sleeper=sleeps.append,
+                )
+            self.assertEqual(sleeps, [])
+
+    def test_transient_retry_starts_no_request_at_successor_boundary(self) -> None:
+        retry_times = iter(
+            (
+                datetime(2026, 8, 11, 15, 59, 58, tzinfo=timezone.utc),
+                datetime(2026, 8, 11, 15, 59, 59, tzinfo=timezone.utc),
+                datetime(2026, 8, 11, 16, 0, 0, tzinfo=timezone.utc),
+            )
+        )
+        requests = []
+        sleeps = []
+
+        def unavailable(request: object, timeout: float) -> FakeResponse:
+            requests.append(request.full_url)
+            return FakeResponse(b"", status=503)
+
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            with self.assertRaises(CaptureDeadlineReached):
+                capture_with_retries(
+                    lte_guid=LTE_GUID,
+                    player_ids=(PLAYER_ID, SECOND_PLAYER_ID),
+                    api_token=API_TOKEN,
+                    output_directory=Path(temporary_directory),
+                    api_base_url=API_BASE_URL,
+                    timeout_seconds=15,
+                    retry_until=datetime(
+                        2026, 8, 11, 16, 0, 0, tzinfo=timezone.utc
+                    ),
+                    retry_delay_seconds=3,
+                    log=lambda event, message: None,
+                    retry_clock=lambda: next(retry_times),
+                    sleeper=sleeps.append,
+                    clock=Clock(
+                        datetime(
+                            2026, 8, 11, 15, 59, 58, tzinfo=timezone.utc
+                        )
+                    ),
+                    opener=unavailable,
+                )
+        self.assertEqual(len(requests), 1)
+        self.assertEqual(sleeps, [1.0])
 
     def test_cli_uses_default_output_and_allows_override(self) -> None:
         now = datetime(2026, 8, 11, 16, 0, tzinfo=timezone.utc)

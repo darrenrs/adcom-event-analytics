@@ -7,10 +7,12 @@ import sqlite3
 import tempfile
 import unittest
 from contextlib import contextmanager
+from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import patch
 
 from adcom_archive.cli import main
+from adcom_archive.jobs.capture_scheduled import ScheduledCaptureInterrupted
 
 
 FIXTURE = Path(__file__).parent / "fixtures" / "schedule.json"
@@ -29,13 +31,17 @@ def working_directory(path: Path):
 
 def write_env(root: Path) -> Path:
     database = root / "archive.sqlite"
+    raw = root / "raw"
     (root / ".env").write_text(
         "\n".join(
             (
                 f"ADCOM_DATABASE_PATH={database}",
+                f"ADCOM_RAW_CAPTURE_DIRECTORY={raw}",
                 f"ADCOM_API_BASE_URL={API_BASE_URL}",
                 "ADCOM_API_TOKEN=fixture-auth-value",
                 "ADCOM_API_TIMEOUT_SECONDS=12",
+                "ADCOM_ANCHOR_PLAYER_IDS=PLAYER-ONE,PLAYER-TWO",
+                "ADCOM_CAPTURE_RETRY_DELAY_SECONDS=3",
             )
         )
         + "\n",
@@ -123,8 +129,13 @@ class CliTests(unittest.TestCase):
                 with patch("sys.stdout", new_callable=io.StringIO):
                     self.assertEqual(main(["db-init"]), 0)
                 with patch(
-                    "adcom_archive.cli.fetch_schedule", return_value=payload
-                ) as fetch, patch("sys.stdout", new_callable=io.StringIO) as output:
+                    "adcom_archive.schedule.fetch_schedule", return_value=payload
+                ) as fetch, patch(
+                    "adcom_archive.schedule.utc_now",
+                    return_value=datetime(
+                        2026, 8, 23, tzinfo=timezone.utc
+                    ),
+                ), patch("sys.stdout", new_callable=io.StringIO) as output:
                     self.assertEqual(main(["sync-schedule", "--dry-run"]), 0)
                     dry_run = json.loads(output.getvalue())
                 self.assertEqual(dry_run["inserted"], 3)
@@ -136,7 +147,12 @@ class CliTests(unittest.TestCase):
                 connection.close()
 
                 with patch(
-                    "adcom_archive.cli.fetch_schedule", return_value=payload
+                    "adcom_archive.schedule.fetch_schedule", return_value=payload
+                ), patch(
+                    "adcom_archive.schedule.utc_now",
+                    return_value=datetime(
+                        2026, 8, 23, tzinfo=timezone.utc
+                    ),
                 ), patch("sys.stdout", new_callable=io.StringIO) as output:
                     self.assertEqual(main(["sync-schedule"]), 0)
                     synced = json.loads(output.getvalue())
@@ -144,6 +160,51 @@ class CliTests(unittest.TestCase):
                 connection = sqlite3.connect(database)
                 self.assertEqual(connection.execute("SELECT count(*) FROM lte").fetchone()[0], 3)
                 connection.close()
+
+    def test_capture_scheduled_uses_lightweight_check_and_config(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            root = Path(temporary_directory)
+            database = write_env(root)
+            (root / "raw").mkdir()
+            with working_directory(root), patch.dict(os.environ, {}, clear=True):
+                with patch("sys.stdout", new_callable=io.StringIO):
+                    self.assertEqual(main(["db-init"]), 0)
+                with patch(
+                    "adcom_archive.cli.check_database"
+                ) as database_check, patch(
+                    "adcom_archive.cli.run_scheduled_capture"
+                ) as run:
+                    self.assertEqual(main(["capture-scheduled"]), 0)
+
+            database_check.assert_called_once_with(
+                database,
+                verify_artifacts=False,
+                verify_integrity=False,
+            )
+            self.assertEqual(run.call_args.kwargs["database_path"], database)
+            self.assertEqual(run.call_args.kwargs["output_directory"], root / "raw")
+            self.assertEqual(
+                run.call_args.kwargs["player_ids"],
+                ("PLAYER-ONE", "PLAYER-TWO"),
+            )
+
+    def test_capture_scheduled_interruption_has_command_specific_event(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            root = Path(temporary_directory)
+            write_env(root)
+            (root / "raw").mkdir()
+            with working_directory(root), patch.dict(os.environ, {}, clear=True):
+                with patch("sys.stdout", new_callable=io.StringIO):
+                    self.assertEqual(main(["db-init"]), 0)
+                with patch(
+                    "adcom_archive.cli.run_scheduled_capture",
+                    side_effect=ScheduledCaptureInterrupted(),
+                ), patch("sys.stdout", new_callable=io.StringIO) as output:
+                    self.assertEqual(main(["capture-scheduled"]), 130)
+            self.assertEqual(
+                json.loads(output.getvalue())["event"],
+                "scheduled_capture_interrupted",
+            )
 
 
 if __name__ == "__main__":

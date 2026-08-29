@@ -1,0 +1,22 @@
+[Unit]
+Description=Capture scheduled AdCom LTE leaderboard files
+After=network-online.target time-sync.target
+Wants=network-online.target time-sync.target
+StartLimitIntervalSec=120
+StartLimitBurst=3
+
+[Service]
+Type=exec
+User=REPLACE_WITH_VPS_USER
+WorkingDirectory=REPLACE_WITH_ARCHIVER_PATH
+ExecStart=REPLACE_WITH_ARCHIVER_PATH/.venv/bin/adcom-archive capture-scheduled
+Restart=on-failure
+RestartSec=5
+SuccessExitStatus=130
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=REPLACE_WITH_DATA_PATH
+
+[Install]
+WantedBy=multi-user.target

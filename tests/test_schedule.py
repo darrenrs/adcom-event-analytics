@@ -5,11 +5,19 @@ import json
 import tempfile
 import unittest
 from dataclasses import replace
+from datetime import datetime, timezone
 from pathlib import Path
 
 from adcom_archive.database import connect_database, initialize_database
 from adcom_archive.models import LteSchedule
-from adcom_archive.schedule import ScheduleError, parse_schedule_response, sync_schedule
+from adcom_archive.schedule import (
+    ScheduleError,
+    ScheduleInvariantError,
+    parse_schedule_response,
+    refresh_schedule,
+    select_schedule_pair,
+    sync_schedule,
+)
 
 
 FIXTURE = Path(__file__).parent / "fixtures" / "schedule.json"
@@ -161,6 +169,112 @@ class ScheduleTests(unittest.TestCase):
                 with self.assertRaises(Exception):
                     sync_schedule(connection, (records[0], invalid), dry_run=False)
                 self.assertEqual(connection.execute("SELECT count(*) FROM lte").fetchone()[0], 0)
+            finally:
+                connection.close()
+
+    def test_selects_waiting_and_capture_window_pairs_at_exact_boundaries(self) -> None:
+        records = parse_schedule_response(fixture_payload())
+        waiting = select_schedule_pair(
+            records,
+            now=datetime(2026, 8, 13, 15, 58, 59, tzinfo=timezone.utc),
+        )
+        self.assertEqual(waiting.lte_guid, "TEST-ACTIVE-LTE")
+
+        due = select_schedule_pair(
+            records,
+            now=datetime(2026, 8, 13, 15, 59, 0, tzinfo=timezone.utc),
+        )
+        self.assertEqual(due.lte_guid, "TEST-ACTIVE-LTE")
+
+        with self.assertRaisesRegex(
+            ScheduleInvariantError, "no scheduled successor"
+        ):
+            select_schedule_pair(
+                records,
+                now=datetime(2026, 9, 1, 16, 0, 0, tzinfo=timezone.utc),
+            )
+
+    def test_rejects_overlap_duplicate_end_and_missing_successor(self) -> None:
+        now = datetime(2026, 8, 11, tzinfo=timezone.utc)
+        valid = parse_schedule_response(fixture_payload())
+        active = next(r for r in valid if r.lte_guid == "TEST-ACTIVE-LTE")
+        future = next(r for r in valid if r.lte_guid == "TEST-FUTURE-LTE")
+
+        overlapping = replace(future, date_from=active.date_to)
+        with self.assertRaisesRegex(ScheduleInvariantError, "overlap"):
+            select_schedule_pair((active, overlapping), now=now)
+
+        duplicate_end = replace(
+            future,
+            date_from="2026-08-12T16:00:00.000000Z",
+            date_to=active.date_to,
+        )
+        with self.assertRaisesRegex(ScheduleInvariantError, "duplicate dateTo"):
+            select_schedule_pair((active, duplicate_end), now=now)
+
+        with self.assertRaisesRegex(ScheduleInvariantError, "no scheduled successor"):
+            select_schedule_pair((active,), now=now)
+
+    def test_refresh_rolls_back_an_invalid_prospective_schedule(self) -> None:
+        initial_payload = fixture_payload()
+        invalid_payload = fixture_payload()
+        future_requirement = invalid_payload["data"][2]["instance"]["definition"][
+            "requirements"
+        ][0]
+        future_requirement["dateFrom"] = "2026-08-13T15:59:00Z"
+        now = datetime(2026, 8, 11, tzinfo=timezone.utc)
+
+        class Response:
+            status = 200
+
+            def __init__(self, payload: dict):
+                self.data = json.dumps(payload).encode("utf-8")
+
+            def __enter__(self):
+                import io
+
+                self.stream = io.BytesIO(self.data)
+                self.stream.status = self.status
+                return self.stream
+
+            def __exit__(self, *args):
+                self.stream.close()
+
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            database = Path(temporary_directory) / "archive.sqlite"
+            initialize_database(database)
+            connection = connect_database(database)
+            try:
+                refresh_schedule(
+                    connection,
+                    api_base_url="https://api.invalid",
+                    api_token="token",
+                    timeout_seconds=10,
+                    dry_run=False,
+                    now=now,
+                    opener=lambda request, timeout: Response(initial_payload),
+                )
+                before = tuple(
+                    connection.execute(
+                        "SELECT lteGuid, lteDateFrom FROM lte ORDER BY lteGuid"
+                    ).fetchall()
+                )
+                with self.assertRaises(ScheduleInvariantError):
+                    refresh_schedule(
+                        connection,
+                        api_base_url="https://api.invalid",
+                        api_token="token",
+                        timeout_seconds=10,
+                        dry_run=False,
+                        now=now,
+                        opener=lambda request, timeout: Response(invalid_payload),
+                    )
+                after = tuple(
+                    connection.execute(
+                        "SELECT lteGuid, lteDateFrom FROM lte ORDER BY lteGuid"
+                    ).fetchall()
+                )
+                self.assertEqual(after, before)
             finally:
                 connection.close()
 

@@ -26,6 +26,11 @@ REQUIRED_TRIGGERS = {
     "lte_player_unused_before_lte_update",
 }
 
+# Migration 3 rebuilds lte_player. Older SQLite releases reject the temporary
+# missing-table reference from this migration-2 trigger while the replacement
+# table is being renamed, even though the whole operation is transactional.
+_MIGRATION_3_SUSPENDED_TRIGGERS = ("lte_unused_no_players_before_update",)
+
 
 class DatabaseError(RuntimeError):
     """The archive database is absent, incompatible, or unhealthy."""
@@ -265,7 +270,13 @@ def _apply_migration(connection: sqlite3.Connection, migration: Migration) -> No
             )
     try:
         connection.execute("BEGIN IMMEDIATE")
+        suspended_triggers = _suspend_compatibility_triggers(
+            connection,
+            migration,
+        )
         _execute_script(connection, migration.sql)
+        for trigger_sql in suspended_triggers:
+            connection.execute(trigger_sql)
         if migration.requires_foreign_keys_off:
             violations = connection.execute("PRAGMA foreign_key_check").fetchall()
             if violations:
@@ -284,6 +295,32 @@ def _apply_migration(connection: sqlite3.Connection, migration: Migration) -> No
                 raise DatabaseError(
                     f"could not re-enable foreign keys after migration {migration.version}"
                 )
+
+
+def _suspend_compatibility_triggers(
+    connection: sqlite3.Connection,
+    migration: Migration,
+) -> tuple[str, ...]:
+    if migration.version != 3:
+        return ()
+
+    definitions: list[str] = []
+    for trigger_name in _MIGRATION_3_SUSPENDED_TRIGGERS:
+        row = connection.execute(
+            """
+            SELECT sql
+            FROM sqlite_master
+            WHERE type = 'trigger' AND name = ?
+            """,
+            (trigger_name,),
+        ).fetchone()
+        if row is None or not row["sql"]:
+            raise DatabaseError(
+                f"migration 3 requires trigger {trigger_name} from migration 2"
+            )
+        definitions.append(row["sql"])
+        connection.execute(f'DROP TRIGGER "{trigger_name}"')
+    return tuple(definitions)
 
 
 def _execute_script(connection: sqlite3.Connection, script: str) -> None:

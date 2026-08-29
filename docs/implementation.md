@@ -1,7 +1,7 @@
 # Implementation Plan
 
-Status: Stages 1-4 implemented; Stage 4 real API canary pending
-Last revised: 2026-08-17
+Status: Stages 1-5 implemented; Stage 4 and Stage 5 real API canaries pending
+Last revised: 2026-08-23
 
 This document describes the planned Python organization and delivery order. The canonical data semantics remain in `docs/schema.md`.
 
@@ -91,9 +91,11 @@ For the one-time historical import, source selection is explicit:
 - `import-json-live` is passed with `--capture-timing on-time` and maps to
   `apiJsonIngest`;
 - `investigation` is never scanned by an ingestion command;
-- `raw-captures` is reserved for the continual capture/import workflow, which
-  classifies its own artifacts as `apiLive` or `apiLiveDelayed` from the exact
-  response completion time.
+- `raw-captures` is reserved for full API capture artifacts. A complete direct
+  capture-and-ingest workflow classifies them as `apiLive` or `apiLiveDelayed`
+  from exact response completion time. The temporary Stage 5 file-only workflow
+  instead transfers them to the canonical laptop and uses the explicit
+  `apiJsonIngest`/`apiJsonIngestDelayed` import boundary.
 
 The directory names are an operator-facing organization convention. The
 on-time assertion remains explicit at the command boundary so merely moving a
@@ -129,7 +131,13 @@ deferred secondary index.
 
 ## Permanent and operational databases
 
-The permanent database contains the archival facts in `lte` and `lte_player`. It is backed up, copied to the VPS, and retained indefinitely.
+The permanent canonical database contains the archival facts in `lte` and
+`lte_player`; it is backed up and retained indefinitely. Stage 5 does not copy
+that large database to the VPS. Its temporary VPS database uses the same
+versioned schema and normal database tooling, but schedule synchronization
+populates only `lte` while `lte_player` remains empty. Captured files return to
+the canonical database through the JSON importer. A later direct-ingestion
+deployment can revisit where the canonical database runs.
 
 A work database is not required for initial file ingestion, emergency capture,
 or known-player registration enrichment. It becomes useful later for
@@ -216,11 +224,24 @@ locking, clean terminal-completion limits, no-write validation, and safe
 Ctrl-C/SIGTERM flushing. The accepted contract and canary sequence are in
 `docs/stage4-registration-enrichment.md`.
 
+### Stage 5: schedule-driven file capture
+
+Implemented as a database-backed scheduler with file-only capture output. The VPS
+uses the normal `ADCOM_DATABASE_PATH`, `db-init`, and `db-check`; automatic
+startup/hourly synchronization populates `lte` while `lte_player` remains empty
+for this deployment. A successful scheduled capture stops after writing and
+validating the gzip artifact. The complete orchestration shape is retained with
+explicit TODOs at omitted database-write boundaries. The artifact is
+transferred and imported on the canonical laptop database as explicitly on-time
+`apiJsonIngest` or safe-default `apiJsonIngestDelayed`. The accepted contract is
+in `docs/stage5-scheduled-capture.md`; the VPS installation procedure is in
+`docs/stage5-vps-deployment.md`.
+
 ### Later stages
 
-Expected later work includes missing-archive reconstruction, continual
-schedule-driven capture, deployment hardening, post-enrichment index design,
-and systemd supervision.
+Expected later work includes missing-archive reconstruction, deployment
+hardening beyond Stage 5, post-enrichment index design, and broader systemd
+supervision.
 
 ## Decisions still required before later stages
 

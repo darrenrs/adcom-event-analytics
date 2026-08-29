@@ -3,8 +3,17 @@ from __future__ import annotations
 import io
 import json
 import unittest
+from urllib.error import URLError
 
-from adcom_archive.api import ApiError, build_registration_url, fetch_schedule
+from adcom_archive.api import (
+    ApiError,
+    AuthenticationApiError,
+    MalformedApiResponse,
+    TerminalApiError,
+    TransientApiError,
+    build_registration_url,
+    fetch_schedule,
+)
 
 
 API_BASE_URL = "https" + "://api.invalid"
@@ -71,6 +80,43 @@ class ApiTests(unittest.TestCase):
                     timeout_seconds=17,
                     opener=lambda request, timeout, response=response: response,
                 )
+
+    def test_schedule_failure_categories_are_typed(self) -> None:
+        cases = (
+            (401, AuthenticationApiError),
+            (404, TerminalApiError),
+            (429, TransientApiError),
+            (503, TransientApiError),
+            (302, TerminalApiError),
+        )
+        for status, error_type in cases:
+            with self.subTest(status=status), self.assertRaises(error_type):
+                fetch_schedule(
+                    api_base_url=API_BASE_URL,
+                    api_token="fixture-auth-value",
+                    timeout_seconds=17,
+                    opener=lambda request, timeout, status=status: FakeResponse(
+                        b"", status=status
+                    ),
+                )
+
+        with self.assertRaises(MalformedApiResponse):
+            fetch_schedule(
+                api_base_url=API_BASE_URL,
+                api_token="fixture-auth-value",
+                timeout_seconds=17,
+                opener=lambda request, timeout: FakeResponse(b"not-json"),
+            )
+
+        with self.assertRaises(TransientApiError):
+            fetch_schedule(
+                api_base_url=API_BASE_URL,
+                api_token="fixture-auth-value",
+                timeout_seconds=17,
+                opener=lambda request, timeout: (_ for _ in ()).throw(
+                    URLError("temporary DNS failure")
+                ),
+            )
 
 
 if __name__ == "__main__":

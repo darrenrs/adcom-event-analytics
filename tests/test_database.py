@@ -6,6 +6,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from adcom_archive import database as database_module
 from adcom_archive.artifacts import sha256_file
 from adcom_archive.database import (
     DatabaseError,
@@ -248,6 +249,59 @@ class DatabaseTests(unittest.TestCase):
                         """,
                         (lte_key,),
                     )
+            finally:
+                connection.close()
+
+    def test_player_count_migration_suspends_dependent_trigger(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            path = Path(temporary_directory) / "archive.sqlite"
+            available_migrations = migrations()
+            with patch(
+                "adcom_archive.database.migrations",
+                return_value=available_migrations[:2],
+            ):
+                initialize_database(path)
+
+            original_execute_script = database_module._execute_script
+            observed_migration_3 = False
+
+            def observe_trigger_state(
+                connection: sqlite3.Connection,
+                script: str,
+            ) -> None:
+                nonlocal observed_migration_3
+                if script == available_migrations[2].sql:
+                    observed_migration_3 = True
+                    trigger = connection.execute(
+                        """
+                        SELECT 1
+                        FROM sqlite_master
+                        WHERE type = 'trigger'
+                          AND name = 'lte_unused_no_players_before_update'
+                        """
+                    ).fetchone()
+                    self.assertIsNone(trigger)
+                original_execute_script(connection, script)
+
+            with patch(
+                "adcom_archive.database._execute_script",
+                side_effect=observe_trigger_state,
+            ):
+                result = initialize_database(path)
+
+            self.assertTrue(observed_migration_3)
+            self.assertEqual(result.applied_versions, (3, 4, 5))
+            connection = connect_database(path)
+            try:
+                trigger = connection.execute(
+                    """
+                    SELECT 1
+                    FROM sqlite_master
+                    WHERE type = 'trigger'
+                      AND name = 'lte_unused_no_players_before_update'
+                    """
+                ).fetchone()
+                self.assertIsNotNone(trigger)
             finally:
                 connection.close()
 

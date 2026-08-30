@@ -26,10 +26,10 @@ class DatabaseTests(unittest.TestCase):
             checked = check_database(path, verify_artifacts=False)
 
             self.assertTrue(first.created)
-            self.assertEqual(first.applied_versions, (1, 2, 3, 4, 5))
+            self.assertEqual(first.applied_versions, (1, 2, 3, 4, 5, 6))
             self.assertFalse(second.created)
             self.assertEqual(second.applied_versions, ())
-            self.assertEqual(checked.migration_version, 5)
+            self.assertEqual(checked.migration_version, 6)
 
             connection = connect_database(path)
             try:
@@ -76,7 +76,7 @@ class DatabaseTests(unittest.TestCase):
             connection.execute(
                 """
                 INSERT INTO schema_migration (version, name, sha256, appliedAt)
-                VALUES (6, 'future.sql', ?, '2026-01-01T00:00:00.000000Z')
+                VALUES (7, 'future.sql', ?, '2026-01-01T00:00:00.000000Z')
                 """,
                 ("0" * 64,),
             )
@@ -120,7 +120,7 @@ class DatabaseTests(unittest.TestCase):
                 connection.close()
 
             result = initialize_database(path)
-            self.assertEqual(result.applied_versions, (2, 3, 4, 5))
+            self.assertEqual(result.applied_versions, (2, 3, 4, 5, 6))
 
             connection = connect_database(path)
             try:
@@ -216,7 +216,7 @@ class DatabaseTests(unittest.TestCase):
                 connection.close()
 
             result = initialize_database(path)
-            self.assertEqual(result.applied_versions, (3, 4, 5))
+            self.assertEqual(result.applied_versions, (3, 4, 5, 6))
 
             connection = connect_database(path)
             try:
@@ -290,7 +290,7 @@ class DatabaseTests(unittest.TestCase):
                 result = initialize_database(path)
 
             self.assertTrue(observed_migration_3)
-            self.assertEqual(result.applied_versions, (3, 4, 5))
+            self.assertEqual(result.applied_versions, (3, 4, 5, 6))
             connection = connect_database(path)
             try:
                 trigger = connection.execute(
@@ -329,7 +329,7 @@ class DatabaseTests(unittest.TestCase):
                 connection.close()
 
             result = initialize_database(path)
-            self.assertEqual(result.applied_versions, (4, 5))
+            self.assertEqual(result.applied_versions, (4, 5, 6))
 
             connection = connect_database(path)
             try:
@@ -392,7 +392,7 @@ class DatabaseTests(unittest.TestCase):
                 connection.close()
 
             result = initialize_database(path)
-            self.assertEqual(result.applied_versions, (5,))
+            self.assertEqual(result.applied_versions, (5, 6))
 
             connection = connect_database(path)
             try:
@@ -456,6 +456,32 @@ class DatabaseTests(unittest.TestCase):
                         """,
                         (lte_key,),
                     )
+            finally:
+                connection.close()
+
+    def test_player_index_migration_creates_player_first_index(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            path = Path(temporary_directory) / "archive.sqlite"
+            available_migrations = migrations()
+
+            with patch(
+                "adcom_archive.database.migrations",
+                return_value=available_migrations[:5],
+            ):
+                initialize_database(path)
+
+            result = initialize_database(path)
+            self.assertEqual(result.applied_versions, (6,))
+
+            connection = connect_database(path)
+            try:
+                columns = [
+                    row["name"]
+                    for row in connection.execute(
+                        "PRAGMA index_info('lte_player_player_idx')"
+                    )
+                ]
+                self.assertEqual(columns, ["playerId"])
             finally:
                 connection.close()
 

@@ -19,7 +19,7 @@ REQUIRED_TABLES = {
     "lte_player",
     "lte_registration_conflict",
 }
-REQUIRED_INDEXES: set[str] = set()
+REQUIRED_INDEXES: set[str] = {"lte_player_player_idx"}
 REQUIRED_TRIGGERS = {
     "lte_unused_no_players_before_update",
     "lte_player_unused_before_insert",
@@ -66,6 +66,7 @@ def migrations() -> tuple[Migration, ...]:
         (3, "0003_player_count_not_null.sql", True),
         (4, "0004_defer_secondary_indexes.sql", False),
         (5, "0005_registration_enrichment.sql", True),
+        (6, "0006_player_index.sql", False),
     )
     result = []
     for version, name, requires_foreign_keys_off in definitions:

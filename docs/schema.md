@@ -409,13 +409,16 @@ CREATE TABLE lte_player (
 ) STRICT, WITHOUT ROWID;
 ```
 
-The current schema has no user-created secondary index on `lte_player`.
 Migration `0004` removes the provisional player-observation and segment
 indexes before Stage 4 so bulk registration updates do not maintain indexes
-that no implemented command consumes. After enrichment, add workload-specific
-indexes under new names. Current candidates are a player-first identity index
-and a partial `(lteKey, segmentId, position)` index restricted to non-null
-segments; their final definitions remain subject to query-plan testing.
+that no implemented command consumes. Migration `0006` adds
+`lte_player_player_idx` on `(playerId)` after enrichment, supporting
+player-first history and identity lookups required by missing-archive
+reconstruction. Because `lte_player` is `WITHOUT ROWID`, the secondary index
+also carries the `(lteKey, playerId)` primary-key columns needed to locate the
+canonical rows. A replacement segment index remains deferred until an accepted
+query requires it; the current candidate is a partial
+`(lteKey, segmentId, position)` index restricted to non-null segments.
 
 #### `lte_player` field meanings
 
@@ -676,39 +679,24 @@ The initial full response's segment results are not used to populate canonical s
 
 For each eligible candidate:
 
-1. Apply safe account-creation and last-activity exclusions.
-2. Request individual `/results`.
-3. Checkpoint a negative response without creating an `lte_player` row.
-4. For a positive archived entry, insert global result, playermeta observation, segment ID, and `segmentPositionReported`.
-5. Set `customDataAccepted` false and discard current avatar/LTE rank.
-6. Request LTE registration only for the positive player.
-7. Store registration dates and authoritative registration segment ID.
+1. Request individual `/results` for every player/LTE pair.
+2. Checkpoint a negative response without creating an `lte_player` row.
+3. For a positive archived entry, insert global result, playermeta observation,
+   segment ID, and `segmentPositionReported`.
+4. Set `customDataAccepted` false and discard current avatar/LTE rank.
+5. Leave `lteRegistrationStatus = 0` for the regular `enrich-registration`
+   command.
+6. Let that command store registration dates and the authoritative
+   registration segment ID.
 
-## Activity-based missing-event exclusions
+## No activity-based missing-event exclusions
 
-Playermeta values from any previously stored LTE may help avoid impossible candidate requests.
-
-### Account did not exist
-
-Skip when the earliest credible known account creation is after the LTE ended:
-
-```text
-MIN(playermetaAuditCreated) > lteDateTo
-```
-
-### No game-wide activity during the LTE
-
-An audit-updated value can exclude an LTE only when its observation was made after the target LTE ended:
-
-```text
-playerObservedAt >= target.lteDateTo
-AND
-MAX(playermetaAuditUpdated from qualifying observations) < target.lteDateFrom
-```
-
-The first condition matters because an observation made before or during an LTE cannot rule out activity that happened later in the LTE. For this exclusion, `playerObservedAt` must be an exact API response observation and not an imported-file mtime proxy. Because backend replicas have returned older audit values, use the maximum credible update value and do not skip if any qualifying observation indicates activity during or after the LTE start.
-
-If evidence is absent or ambiguous, make the candidate request.
+Stage 6 never uses `playermetaAuditCreated` or `playermetaAuditUpdated` to skip
+a player/LTE request. Empirical checks found millions of known participant
+pairs that contradict the proposed maximum-update bound and hundreds that
+contradict the proposed minimum-creation bound. A recent observation proves
+only that the backend returned the value recently, not that the value tracks
+play accurately. The canonical columns remain observed source metadata only.
 
 ## Conflict resolution
 
@@ -764,54 +752,29 @@ Reprocessing the same SHA-256 should be a no-op. A changed artifact must be full
 6. Never mark transiently failed registration work processed.
 7. Mark enrichment complete only after the method's entire intended population reaches terminal results.
 
-For `missingArchived`, terminal candidate outcomes include skipped, not found, and found. Every found player's registration must also reach a terminal result before LTE enrichment is complete.
+For `missingArchived`, terminal candidate outcomes are not found and found.
+Every found player's registration must also reach a terminal result before LTE
+enrichment is complete.
 
 ## Separate missing-archive checkpoint database
 
-Negative candidates are not LTE participants and do not belong in `lte_player`. A separate, disposable database such as `work/migration-state.sqlite` tracks the large candidate search:
+Negative candidates are not LTE participants and do not belong in
+`lte_player`. A separate retained work database tracks the large candidate
+search in cumulative `missing_archived_player` and `missing_archived_probe`
+tables. The accepted Stage 6 schema belongs in
+`docs/stage6-missing-player-reconstruction.md`; it intentionally has no
+metadata-bound columns, skipped status, or skip reason.
 
-```sql
-CREATE TABLE missing_archived_probe (
-    -- Copied from canonical lte.lteKey. This disposable database has no
-    -- cross-database foreign-key constraint.
-    lteKey INTEGER NOT NULL,
-    playerId TEXT NOT NULL,
+`lteKey` is copied from the permanent database and is meaningful only together
+with that database's `lte` table. `resultsObservedAt` is the response time of a
+successful terminal `/results` observation, including a not-found result. A
+positive result copies the same observation time into
+`lte_player.playerObservedAt`. `processedAt` is when the terminal probe state
+was committed.
 
-    status TEXT NOT NULL
-        CHECK (
-            status IN (
-                'pending',
-                'inProgress',
-                'skipped',
-                'notFound',
-                'found',
-                'error'
-            )
-        ),
-
-    skipReason TEXT
-        CHECK (
-            skipReason IS NULL OR
-            skipReason IN (
-                'accountCreatedAfterLte',
-                'lastActivityBeforeLte'
-            )
-        ),
-
-    attemptCount INTEGER NOT NULL DEFAULT 0,
-    lastHttpStatus INTEGER,
-    lastAttemptStartedAt TEXT,
-    resultsObservedAt TEXT,
-    processedTimestamp TEXT,
-    lastError TEXT,
-
-    PRIMARY KEY (lteKey, playerId)
-) STRICT, WITHOUT ROWID;
-```
-
-`lteKey` is copied from the permanent database and is meaningful only together with that database's `lte` table. `resultsObservedAt` is the response time of a successful terminal `/results` observation, including a not-found result. A positive result copies the same observation time into `lte_player.playerObservedAt`. `processedTimestamp` is when the terminal probe state was committed.
-
-The checkpoint database may be archived or removed after the historical migration is verified. It is not part of the permanent leaderboard archive.
+The checkpoint database is not part of the permanent leaderboard archive, but
+it must be retained and backed up while returning-player updates, threshold
+expansion, or manual-player deduplication remain possible.
 
 ## Validation requirements
 

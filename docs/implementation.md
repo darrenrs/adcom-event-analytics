@@ -129,6 +129,12 @@ resume/completion, and creates `lte_registration_conflict`. The migration
 rebuilds the two canonical tables and intentionally does not restore either
 deferred secondary index.
 
+Migration `0006` adds `lte_player_player_idx` on `(playerId)` after known-player
+registration enrichment. This player-first index supports missing-archive
+returning-player detection and manual PlayFab lookup.
+The segment index remains deferred until a concrete analytical query justifies
+its final shape.
+
 ## Permanent and operational databases
 
 The permanent canonical database contains the archival facts in `lte` and
@@ -237,15 +243,36 @@ transferred and imported on the canonical laptop database as explicitly on-time
 in `docs/stage5-scheduled-capture.md`; the VPS installation procedure is in
 `docs/stage5-vps-deployment.md`.
 
+### Stage 6: missing-archived player reconstruction
+
+Drafted as a bounded, cumulative reconstruction of selected players from the
+113 ended LTEs without full-board artifacts. The current design fixes the
+default cohort at players ever observed in the top one percent, represented by
+the single configurable `topCentile = 0.01`, while supporting additive future
+qualification and manual PlayFab IDs without repeating terminal work.
+
+The draft separates individual-result probing from registration: the missing-
+player command calls only `/results`, while every positive canonical row is
+later processed through the regular `enrich-registration` command. Audit
+timestamps are explicitly rejected as exclusion inputs, so all approximately
+5.6 million initial player/LTE pairs require a result or an existing canonical
+match. An LTE-independent `sync-cohort` command creates and extends the
+cumulative player list. The `probe` command idempotently prepares one explicit
+target and then executes it, so there is no separate public add-target command.
+The draft also defines cumulative work tables, crash recovery, response
+classification, and the decisions still required before implementation. The
+full proposal is in `docs/stage6-missing-player-reconstruction.md`.
+
 ### Later stages
 
-Expected later work includes missing-archive reconstruction, deployment
-hardening beyond Stage 5, post-enrichment index design, and broader systemd
-supervision.
+Expected later work includes deployment hardening beyond Stage 5, any query-
+driven additional index design, and broader systemd supervision.
 
 ## Decisions still required before later stages
 
 1. Measured Stage 4 rate/concurrency adjustments after the real API canary.
-2. Missing-archive candidate policy and its operational checkpoint schema.
-3. Post-enrichment secondary-index identities based on accepted queries/plans.
+2. The remaining Stage 6 command, API-response, lifecycle, and deployment
+   decisions in `docs/stage6-missing-player-reconstruction.md`.
+3. Whether an additional segment-oriented index is justified by an accepted
+   query and query plan.
 4. Whether source replacement is ever needed after initial migration.

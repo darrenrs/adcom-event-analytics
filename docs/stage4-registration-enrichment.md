@@ -196,10 +196,11 @@ consumer, the observation timestamp is mostly a file-mtime proxy, and the
 segment index would otherwise be maintained while Stage 4 populates segment
 IDs. Do not recreate either index as part of Stage 4 startup.
 
-After the real enrichment run completes, evaluate and add replacements under
-new names in a separate migration. Candidate shapes are a player-first index
-and a partial `(lteKey, segmentId, position)` index for non-null segments. Use
-the accepted downstream queries and query plans to decide their final forms.
+After the real enrichment run completes, migration `0006` adds the accepted
+player-first `lte_player_player_idx` on `(playerId)` for missing-archive
+candidate history and audit-metadata lookups. The segment replacement remains
+deferred; use an accepted downstream query and query plan before adding a
+partial `(lteKey, segmentId, position)` index for non-null segments.
 
 ## Deferred archive work
 
@@ -224,19 +225,21 @@ limiting, interruption, resume, and WAL behavior.
 
 Begin only after registration enrichment is stable.
 
-- Choose and record the candidate cohort, such as ever top 1% or ever top
-  1,000. Do not silently change the cohort during a run.
-- Apply the agreed safe account-creation and credible activity exclusions.
+- Use the cumulative ever-top-centile cohort with `topCentile = 0.01` by
+  default, plus explicit manual PlayFab additions.
+- Probe every cohort-player/target-LTE pair. Audit creation and update metadata
+  are observed source fields, not safe exclusion inputs.
 - Store positive archived results in the canonical database.
-- Store per-candidate pending, retry, skipped, not-found, found, and error
+- Store per-candidate pending, retry, not-found, found, and error
   checkpoints in the separate operational work database.
-- Request registration only for positive missing-result matches.
+- Leave positive matches at `lteRegistrationStatus = 0`; request registration
+  only through the regular `enrich-registration` command.
 - Compute live progress from the work database, joined to canonical
   `lteRegistrationStatus` for positive matches.
-- Preserve a compact permanent summary for every missing-coverage run: LTE,
-  candidate policy, candidate snapshot time, total, skipped, not found, found,
-  incomplete/error counts, and run timestamps. Detailed negative checkpoints
-  may remain disposable.
+- Retain the cumulative player and probe tables so returning players, an
+  explicitly increased threshold, and manual additions do not repeat terminal
+  work. The complete proposal is in
+  `docs/stage6-missing-player-reconstruction.md`.
 
 ### Coverage view and later operation
 

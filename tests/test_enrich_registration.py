@@ -108,6 +108,87 @@ def player_id_from_request(request: httpx.Request) -> str:
 
 
 class RegistrationEnrichmentTests(unittest.TestCase):
+    def test_missing_archive_requires_complete_process_and_registration_owns_segment(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            path = Path(temporary_directory) / "archive.sqlite"
+            initialize_database(path)
+            connection = connect_database(path)
+            connection.execute(
+                """
+                INSERT INTO lte (
+                    lteGuid, lteName, lteDateFrom, lteDateTo,
+                    ingestMethod, ingestProcessStatus,
+                    ingestProcessDateStart, ingestProcessDateFinish,
+                    ingestEnrichmentStatus
+                ) VALUES (
+                    ?, 'Fixture LTE', '2024-01-01', '2024-01-02',
+                    'missingArchived', 'complete', '2024-01-02', '2024-01-03',
+                    'queued'
+                )
+                """,
+                (LTE_GUID,),
+            )
+            lte_key = connection.execute(
+                "SELECT lteKey FROM lte WHERE lteGuid=?", (LTE_GUID,)
+            ).fetchone()[0]
+            connection.execute(
+                """
+                INSERT INTO lte_player (
+                    lteKey, playerId, position, playerCount, score, rankedScore,
+                    playerObservedAt, segmentId, segmentCategory, segmentNumber,
+                    segmentPositionReported
+                ) VALUES (
+                    ?, 'PLAYER', 2, 20, 100, 101, 'observed',
+                    'Fixture LTESILVER:4', 'SILVER', 4, 1
+                )
+                """,
+                (lte_key,),
+            )
+            connection.commit()
+            client = httpx.AsyncClient(
+                transport=httpx.MockTransport(
+                    lambda request: httpx.Response(
+                        200,
+                        json=response_data(
+                            segment_id="Fixture LTEGOLD:7"
+                        ),
+                    )
+                )
+            )
+            try:
+                result = asyncio.run(
+                    enrich_registration(
+                        connection,
+                        database_path=path,
+                        api_base_url=API_BASE_URL,
+                        api_token="token",
+                        policy=policy_for_test(),
+                        lte_guid=LTE_GUID,
+                        all_ltes=False,
+                        limit=None,
+                        dry_run=False,
+                        client=client,
+                    )
+                )
+            finally:
+                asyncio.run(client.aclose())
+
+            self.assertEqual((result.found, result.conflicts), (1, 1))
+            player = connection.execute(
+                "SELECT * FROM lte_player WHERE lteKey=?", (lte_key,)
+            ).fetchone()
+            self.assertEqual(player["segmentId"], "Fixture LTEGOLD:7")
+            self.assertEqual(player["segmentCategory"], "GOLD")
+            self.assertEqual(player["segmentNumber"], 7)
+            self.assertIsNone(player["segmentPositionReported"])
+            self.assertEqual(
+                connection.execute(
+                    "SELECT conflictType FROM lte_registration_conflict"
+                ).fetchone()[0],
+                "segmentMismatch",
+            )
+            connection.close()
+
     def test_old_csv_preserves_segment_and_logs_score_and_segment_conflicts(self) -> None:
         with tempfile.TemporaryDirectory() as temporary_directory:
             path = Path(temporary_directory) / "archive.sqlite"
@@ -136,7 +217,7 @@ class RegistrationEnrichmentTests(unittest.TestCase):
                         lte_guid=LTE_GUID,
                         all_ltes=False,
                         limit=None,
-                        no_write=False,
+                        dry_run=False,
                         client=client,
                     )
                 )
@@ -214,7 +295,7 @@ class RegistrationEnrichmentTests(unittest.TestCase):
                         lte_guid=LTE_GUID,
                         all_ltes=False,
                         limit=None,
-                        no_write=False,
+                        dry_run=False,
                         client=client,
                     )
                 )
@@ -280,7 +361,7 @@ class RegistrationEnrichmentTests(unittest.TestCase):
                             lte_guid=LTE_GUID,
                             all_ltes=False,
                             limit=None,
-                            no_write=False,
+                            dry_run=False,
                             client=failing,
                         )
                     )
@@ -311,7 +392,7 @@ class RegistrationEnrichmentTests(unittest.TestCase):
                         lte_guid=LTE_GUID,
                         all_ltes=False,
                         limit=None,
-                        no_write=False,
+                        dry_run=False,
                         client=succeeding,
                     )
                 )
@@ -326,7 +407,7 @@ class RegistrationEnrichmentTests(unittest.TestCase):
             self.assertEqual(completed["ingestEnrichmentLastError"], old_error)
             connection.close()
 
-    def test_limit_and_no_write_make_requests_without_mutating_state(self) -> None:
+    def test_limit_and_dry_run_make_requests_without_mutating_state(self) -> None:
         with tempfile.TemporaryDirectory() as temporary_directory:
             path = Path(temporary_directory) / "archive.sqlite"
             initialize_database(path)
@@ -354,7 +435,7 @@ class RegistrationEnrichmentTests(unittest.TestCase):
                         lte_guid=LTE_GUID,
                         all_ltes=False,
                         limit=1,
-                        no_write=True,
+                        dry_run=True,
                         client=client,
                     )
                 )
@@ -446,7 +527,7 @@ class RegistrationEnrichmentTests(unittest.TestCase):
                                 lte_guid=LTE_GUID,
                                 all_ltes=False,
                                 limit=None,
-                                no_write=False,
+                                dry_run=False,
                                 client=client,
                             )
                         )
@@ -511,7 +592,7 @@ class RegistrationEnrichmentTests(unittest.TestCase):
                     lte_guid=LTE_GUID,
                     all_ltes=False,
                     limit=None,
-                    no_write=False,
+                    dry_run=False,
                     client=client,  # type: ignore[arg-type]
                 )
             )

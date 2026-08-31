@@ -1,7 +1,7 @@
 # Implementation Plan
 
-Status: Stages 1-5 implemented; Stage 4 and Stage 5 real API canaries pending
-Last revised: 2026-08-23
+Status: Stages 1-6 implemented; real API canaries remain operator-gated
+Last revised: 2026-08-30
 
 This document describes the planned Python organization and delivery order. The canonical data semantics remain in `docs/schema.md`.
 
@@ -50,7 +50,7 @@ leaderboard-archiver/
 │       │   ├── import_json.py
 │       │   ├── import_csv.py
 │       │   ├── enrich_registration.py
-│       │   ├── reconstruct_missing.py
+│       │   ├── missing_archive.py
 │       │   └── capture_live.py
 │       ├── service/
 │       │   ├── scheduler.py
@@ -135,6 +135,11 @@ returning-player detection and manual PlayFab lookup.
 The segment index remains deferred until a concrete analytical query justifies
 its final shape.
 
+Migration `0007` makes the cumulative missing-archive ledger canonical. It
+revises `missingArchived` to use normal process lifecycle fields without a
+full-board artifact and creates `missing_archived_player`,
+`missing_archived_probe`, and the probe status index.
+
 ## Permanent and operational databases
 
 The permanent canonical database contains the archival facts in `lte` and
@@ -145,12 +150,11 @@ populates only `lte` while `lte_player` remains empty. Captured files return to
 the canonical database through the JSON importer. A later direct-ingestion
 deployment can revisit where the canonical database runs.
 
-A work database is not required for initial file ingestion, emergency capture,
-or known-player registration enrichment. It becomes useful later for
-operations whose attempted inputs do not always create permanent participant
-rows, especially missing-archive candidate probes. Its contents are
-operational checkpoints rather than historical facts and may be discarded
-after the corresponding migration is verified.
+A separate work database is not required for ingestion, capture, registration,
+or missing-archive reconstruction. Negative candidate probes are not
+participants, but their deduplication checkpoints are retained in dedicated
+canonical Stage 6 tables so lifecycle summaries, positives, and probe outcomes
+share transactions and one backup.
 
 Known-player registration progress is represented canonically by
 `lte_player.lteRegistrationStatus`; terminal conflicts are retained in
@@ -187,7 +191,9 @@ real canary; the exact retry policy is in
 
 Runtime logs are not canonical SQL records. They are structured application logs written to standard output/error and retained by systemd/journald or the container logging driver with an explicit size limit.
 
-The permanent SQLite database stores durable state and source provenance. The disposable work database stores retry/checkpoint state when required. Logs explain behavior and failures but are not used as the sole indication that a player or LTE was processed.
+The permanent SQLite database stores durable state, source provenance, and
+retained operational checkpoints. Logs explain behavior and failures but are
+not used as the sole indication that a player or LTE was processed.
 
 Normal successful per-player requests are counted in periodic progress summaries rather than individually logged. Errors and data conflicts include the LTE GUID, player ID when applicable, operation, attempt number, HTTP status, and exception details.
 
@@ -226,7 +232,7 @@ command.
 
 Implemented the bounded asynchronous registration client, permanent conflict
 records, method-specific writes, resumable canonical checkpoints, process
-locking, clean terminal-completion limits, no-write validation, and safe
+locking, clean terminal-completion limits, dry-run validation, and safe
 Ctrl-C/SIGTERM flushing. The accepted contract and canary sequence are in
 `docs/stage4-registration-enrichment.md`.
 
@@ -245,13 +251,13 @@ in `docs/stage5-scheduled-capture.md`; the VPS installation procedure is in
 
 ### Stage 6: missing-archived player reconstruction
 
-Drafted as a bounded, cumulative reconstruction of selected players from the
+Implemented as a bounded, cumulative reconstruction of selected players from the
 113 ended LTEs without full-board artifacts. The current design fixes the
 default cohort at players ever observed in the top one percent, represented by
 the single configurable `topCentile = 0.01`, while supporting additive future
 qualification and manual PlayFab IDs without repeating terminal work.
 
-The draft separates individual-result probing from registration: the missing-
+The implementation separates individual-result probing from registration: the missing-
 player command calls only `/results`, while every positive canonical row is
 later processed through the regular `enrich-registration` command. Audit
 timestamps are explicitly rejected as exclusion inputs, so all approximately
@@ -259,9 +265,11 @@ timestamps are explicitly rejected as exclusion inputs, so all approximately
 match. An LTE-independent `sync-cohort` command creates and extends the
 cumulative player list. The `probe` command idempotently prepares one explicit
 target and then executes it, so there is no separate public add-target command.
-The draft also defines cumulative work tables, crash recovery, response
-classification, and the decisions still required before implementation. The
-full proposal is in `docs/stage6-missing-player-reconstruction.md`.
+The implementation includes canonical cumulative tables, lifecycle reopening,
+strict response classification, durable per-attempt claims, error checkpoints,
+real-request dry-run mode, manual text-file additions, and status reporting. The
+accepted specification and laptop execution flow are in
+`docs/stage6-missing-player-reconstruction.md`.
 
 ### Later stages
 
@@ -271,8 +279,8 @@ driven additional index design, and broader systemd supervision.
 ## Decisions still required before later stages
 
 1. Measured Stage 4 rate/concurrency adjustments after the real API canary.
-2. The remaining Stage 6 command, API-response, lifecycle, and deployment
-   decisions in `docs/stage6-missing-player-reconstruction.md`.
+2. The incremental Stage 6 target GUID inventory after the first accepted
+   canary target.
 3. Whether an additional segment-oriented index is justified by an accepted
    query and query plan.
 4. Whether source replacement is ever needed after initial migration.

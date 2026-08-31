@@ -22,12 +22,14 @@ from adcom_archive.timestamps import format_timestamp, parse_timestamp, utc_now
 
 ELIGIBLE_METHODS = (
     "csvOldSchema",
+    "missingArchived",
     "apiJsonIngest",
     "apiJsonIngestDelayed",
     "apiLive",
     "apiLiveDelayed",
 )
 CSV_OLD_METHOD = "csvOldSchema"
+MISSING_ARCHIVED_METHOD = "missingArchived"
 COMMIT_BATCH_SIZE = 100
 
 
@@ -118,7 +120,7 @@ class TerminalRegistration:
 
 @dataclass(frozen=True)
 class EnrichmentSummary:
-    no_write: bool
+    dry_run: bool
     requested_scope: str
     ltes_selected: int
     intended_rows: int
@@ -184,7 +186,7 @@ async def enrich_registration(
     lte_guid: str | None,
     all_ltes: bool,
     limit: int | None,
-    no_write: bool,
+    dry_run: bool,
     client: httpx.AsyncClient | None = None,
     clock: Clock = utc_now,
     monotonic: Callable[[], float] = time.monotonic,
@@ -210,7 +212,7 @@ async def enrich_registration(
 
     if not targets:
         return EnrichmentSummary(
-            no_write=no_write,
+            dry_run=dry_run,
             requested_scope=scope,
             ltes_selected=0,
             intended_rows=0,
@@ -226,7 +228,7 @@ async def enrich_registration(
         )
 
     with enrichment_process_lock(database_path):
-        if not no_write:
+        if not dry_run:
             _queue_never_started_targets(connection, targets)
 
         gate = GlobalRequestGate(
@@ -266,7 +268,7 @@ async def enrich_registration(
                     policy=policy,
                     gate=gate,
                     limit=remaining_limit,
-                    no_write=no_write,
+                    dry_run=dry_run,
                     clock=clock,
                     sleeper=sleeper,
                     logger=logger,
@@ -285,7 +287,7 @@ async def enrich_registration(
                 await active_client.aclose()
 
     return EnrichmentSummary(
-        no_write=no_write,
+        dry_run=dry_run,
         requested_scope=scope,
         ltes_selected=len(targets),
         intended_rows=intended_rows,
@@ -310,12 +312,12 @@ async def _process_lte(
     policy: EnrichmentPolicy,
     gate: GlobalRequestGate,
     limit: int | None,
-    no_write: bool,
+    dry_run: bool,
     clock: Clock,
     sleeper: AsyncSleep,
     logger: LogCallback,
 ) -> EnrichmentSummary:
-    if not no_write:
+    if not dry_run:
         _enter_lte_in_progress(connection, target.lte_key, clock())
 
     buffer: list[TerminalRegistration] = []
@@ -379,16 +381,16 @@ async def _process_lte(
                 _log_terminal_issues(result, logger)
 
             if fatal is not None:
-                if not no_write and buffer:
+                if not dry_run and buffer:
                     _commit_results(connection, target, buffer)
                     buffer.clear()
                 message = f"{type(fatal).__name__}: {fatal}"
-                if not no_write:
+                if not dry_run:
                     _record_lte_error(connection, target.lte_key, message, clock())
                 raise EnrichmentCommandError(message) from fatal
 
             while len(buffer) >= COMMIT_BATCH_SIZE:
-                if not no_write:
+                if not dry_run:
                     _commit_results(
                         connection,
                         target,
@@ -404,30 +406,30 @@ async def _process_lte(
                     False,
                 )
 
-        if buffer and not no_write:
+        if buffer and not dry_run:
             _commit_results(connection, target, buffer)
             buffer.clear()
 
     except asyncio.CancelledError:
-        if buffer and not no_write:
+        if buffer and not dry_run:
             _commit_results(connection, target, buffer)
         raise
 
     pending_after = (
         max(target.pending_rows - completed, 0)
-        if no_write
+        if dry_run
         else _pending_count(connection, target.lte_key)
     )
     lte_completed = 0
     if pending_after == 0:
         lte_completed = 1
-        if not no_write:
+        if not dry_run:
             _complete_lte(connection, target.lte_key, clock())
     elif limit is not None and completed >= limit:
         limit_reached = True
 
     return EnrichmentSummary(
-        no_write=no_write,
+        dry_run=dry_run,
         requested_scope=target.lte_guid,
         ltes_selected=1,
         intended_rows=target.intended_rows,
@@ -654,7 +656,9 @@ def _field_conflicts(
             observed_at,
             200,
         )
-    if work.method == CSV_OLD_METHOD and work.segment_id != fields.segment.segment_id:
+    if work.method in {CSV_OLD_METHOD, MISSING_ARCHIVED_METHOD} and (
+        work.segment_id != fields.segment.segment_id
+    ):
         yield RegistrationConflict(
             "segmentMismatch",
             work.segment_id,
@@ -685,7 +689,7 @@ def _select_targets(
             )
         if row["ingestProcessStatus"] != "complete":
             raise EnrichmentCommandError(
-                f"LTE {lte_guid} fast ingestion is not complete"
+                f"LTE {lte_guid} ingest process is not complete"
             )
         guid_clause = "AND lte.lteGuid = ?"
         parameters.append(lte_guid)
@@ -842,6 +846,62 @@ def _commit_results(
                         result.work.player_id,
                     ),
                 )
+            elif target.method == MISSING_ARCHIVED_METHOD:
+                segment_mismatch = any(
+                    conflict.conflict_type == "segmentMismatch"
+                    for conflict in result.conflicts
+                )
+                if fields is None:
+                    cursor = connection.execute(
+                        """
+                        UPDATE lte_player
+                        SET lteRegistrationCreated = NULL,
+                            lteRegistrationUpdated = NULL,
+                            lteRegistrationStatus = ?,
+                            lteRegistrationObservedAt = ?
+                        WHERE lteKey = ?
+                          AND playerId = ?
+                          AND lteRegistrationStatus = 0
+                        """,
+                        (
+                            result.status,
+                            result.observed_at,
+                            result.work.lte_key,
+                            result.work.player_id,
+                        ),
+                    )
+                else:
+                    cursor = connection.execute(
+                        """
+                        UPDATE lte_player
+                        SET lteRegistrationCreated = ?,
+                            lteRegistrationUpdated = ?,
+                            segmentId = ?,
+                            segmentCategory = ?,
+                            segmentNumber = ?,
+                            segmentPositionReported = CASE
+                                WHEN ? THEN NULL
+                                ELSE segmentPositionReported
+                            END,
+                            lteRegistrationStatus = ?,
+                            lteRegistrationObservedAt = ?
+                        WHERE lteKey = ?
+                          AND playerId = ?
+                          AND lteRegistrationStatus = 0
+                        """,
+                        (
+                            fields.created,
+                            fields.updated,
+                            fields.segment.segment_id,
+                            fields.segment.category,
+                            fields.segment.number,
+                            segment_mismatch,
+                            result.status,
+                            result.observed_at,
+                            result.work.lte_key,
+                            result.work.player_id,
+                        ),
+                    )
             else:
                 cursor = connection.execute(
                     """

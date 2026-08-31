@@ -1,7 +1,7 @@
 # Provisional SQLite Schema and Ingestion Specification
 
-Status: Stage 1 schema implemented; ingestion rules remain provisional
-Last revised: 2026-08-14
+Status: Stages 1-6 schema implemented; future analytical additions remain provisional
+Last revised: 2026-08-30
 
 This document is the current source of truth for the leaderboard archive schema and ingestion behavior. It is intentionally versioned with the application because the schema is still expected to change.
 
@@ -13,7 +13,8 @@ This document is the current source of truth for the leaderboard archive schema 
 4. Imported API and CSV values are preserved when useful, but known-inconsistent backend segment positions are never treated as authoritative.
 5. Irreplaceable full API responses are persisted to disk before parsing or database insertion.
 6. A failed or interrupted job must be resumable without repeating completed per-player registration work.
-7. Canonical archive tables contain actual LTEs and actual LTE participants. Negative candidate probes belong in a separate migration-state database.
+7. Canonical `lte_player` contains only actual participants; retained negative
+   candidate probes live in the canonical Stage 6 checkpoint tables.
 
 ## API records
 
@@ -233,15 +234,11 @@ CREATE TABLE lte (
         )
     ),
 
-    -- missingArchived has no fast process.
+    -- missingArchived uses probes as its process but never has an artifact.
     CHECK (
         ingestMethod != 'missingArchived'
         OR (
-            ingestProcessStatus IS NULL
-            AND ingestProcessDateStart IS NULL
-            AND ingestProcessDateFinish IS NULL
-            AND ingestProcessLastError IS NULL
-            AND ingestFilePath IS NULL
+            ingestFilePath IS NULL
             AND ingestFileSha256 IS NULL
         )
     ),
@@ -274,9 +271,10 @@ CREATE TABLE lte (
         )
     ),
 
-    -- Every completed fast process must retain its exact artifact.
+    -- Every completed process except missingArchived retains its artifact.
     CHECK (
         ingestProcessStatus != 'complete'
+        OR ingestMethod = 'missingArchived'
         OR (
             ingestFilePath IS NOT NULL
             AND ingestFileSha256 IS NOT NULL
@@ -297,10 +295,10 @@ CREATE TABLE lte (
 | `ingestMethod` | Exact classification or pipeline assigned to this LTE; null while the LTE remains unclassified |
 | `ingestFilePath` | Absolute path of the selected imported or captured artifact |
 | `ingestFileSha256` | Lowercase SHA-256 of the exact artifact processed |
-| `ingestProcessStatus` | State of the fast file/API capture and import phase |
-| `ingestProcessDateStart` | When the current fast-process run entered `inProgress` |
-| `ingestProcessDateFinish` | When the current fast-process run ended as `complete` or `error` |
-| `ingestProcessLastError` | Most recent terminal fast-process error; cleared on retry/success |
+| `ingestProcessStatus` | State of the method-specific capture/import or missing-player probe phase |
+| `ingestProcessDateStart` | When the current process run entered `inProgress` |
+| `ingestProcessDateFinish` | When the current process run ended as `complete` or `error` |
+| `ingestProcessLastError` | Most recent terminal process error; cleared on retry/success |
 | `ingestEnrichmentStatus` | State of the method-specific per-player request phase |
 | `ingestEnrichmentDateStart` | First-ever registration request attempt for this LTE; preserved across resume and retry |
 | `ingestEnrichmentDateFinish` | Most recent terminal `complete` or `error` time; cleared while work resumes |
@@ -316,7 +314,10 @@ Status rules:
 - A service restart resumes an `inProgress` phase without replacing its original start.
 - Explicitly retrying an `error` phase preserves the original start and error text while clearing the finish timestamp. Completion preserves that historical error text.
 
-`ingestFilePath` and `ingestFileSha256` are eventually required for every completed fast process, including `apiLive` and `apiLiveDelayed`. They remain null for `unused` and `missingArchived`, neither of which has a full-board artifact.
+`ingestFilePath` and `ingestFileSha256` are eventually required for every
+completed file/full-board process, including `apiLive` and `apiLiveDelayed`.
+They remain null for `unused` and `missingArchived`; the latter instead retains
+its complete candidate population in canonical probe rows.
 
 Database triggers prevent assigning `unused` to an LTE that already has player rows and prevent inserting or moving player rows into an unused LTE.
 
@@ -526,7 +527,8 @@ individual registration response  -> lteRegistrationObservedAt
 
 The second timestamp will normally be later, but it does not replace the first. Each timestamps the fields supplied by its own endpoint.
 
-A negative `/results` probe creates no `lte_player` row. Its timestamp is retained in the separate checkpoint database.
+A negative `/results` probe creates no `lte_player` row. Its timestamp is
+retained in canonical `missing_archived_probe` state.
 
 #### `customDataAccepted`
 
@@ -724,7 +726,7 @@ If registration returns a different segment ID:
 
 ## Ingestion lifecycle
 
-### Fast process
+### Ingest process
 
 1. Select the LTE's documented `ingestMethod`.
 2. Resolve its stable `lteKey` by inserting/upserting on `lteGuid` without replacing the row.
@@ -742,6 +744,11 @@ If registration returns a different segment ID:
 
 Reprocessing the same SHA-256 should be a no-op. A changed artifact must be fully validated before replacing canonical base data.
 
+For `missingArchived`, the corresponding process is the complete cumulative
+candidate/target probe population rather than a fast full-board import. It uses
+the same process statuses and timestamps, becomes complete only when every
+probe is `found` or `notFound`, and retains no artifact path or hash.
+
 ### Enrichment
 
 1. Mark enrichment `inProgress` and set its start.
@@ -756,25 +763,22 @@ For `missingArchived`, terminal candidate outcomes are not found and found.
 Every found player's registration must also reach a terminal result before LTE
 enrichment is complete.
 
-## Separate missing-archive checkpoint database
+## Canonical missing-archive checkpoints
 
 Negative candidates are not LTE participants and do not belong in
-`lte_player`. A separate retained work database tracks the large candidate
-search in cumulative `missing_archived_player` and `missing_archived_probe`
-tables. The accepted Stage 6 schema belongs in
-`docs/stage6-missing-player-reconstruction.md`; it intentionally has no
-metadata-bound columns, skipped status, or skip reason.
+`lte_player`. The canonical database tracks the large candidate search in
+cumulative `missing_archived_player` and `missing_archived_probe` tables. Their
+accepted full schema and lifecycle are specified in
+`docs/stage6-missing-player-reconstruction.md`; they intentionally have no
+metadata-bound exclusions, skipped status, skip reason, or run lineage.
 
-`lteKey` is copied from the permanent database and is meaningful only together
-with that database's `lte` table. `resultsObservedAt` is the response time of a
-successful terminal `/results` observation, including a not-found result. A
-positive result copies the same observation time into
-`lte_player.playerObservedAt`. `processedAt` is when the terminal probe state
-was committed.
-
-The checkpoint database is not part of the permanent leaderboard archive, but
-it must be retained and backed up while returning-player updates, threshold
-expansion, or manual-player deduplication remain possible.
+Both tables are retained operational state. Their canonical foreign keys and
+shared transactions make cohort membership, target lifecycle, probe outcomes,
+and positive `lte_player` insertion one backup and one consistency boundary.
+`resultsObservedAt` is the response-completion time of a terminal `/results`
+observation, including a not-found result. A positive result copies the same
+time into `lte_player.playerObservedAt`; `processedAt` is the local checkpoint
+commit time.
 
 ## Validation requirements
 

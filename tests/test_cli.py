@@ -67,19 +67,22 @@ class CliTests(unittest.TestCase):
                 with patch("sys.stdout", new_callable=io.StringIO) as output:
                     self.assertEqual(main(["db-init"]), 0)
                     initialized = json.loads(output.getvalue())
-                self.assertEqual(initialized["appliedMigrations"], [1, 2, 3, 4, 5, 6])
+                self.assertEqual(
+                    initialized["appliedMigrations"], [1, 2, 3, 4, 5, 6, 7]
+                )
                 self.assertTrue(database.is_file())
 
                 with patch("sys.stdout", new_callable=io.StringIO) as output:
                     self.assertEqual(main(["db-check"]), 0)
                     checked = json.loads(output.getvalue())
-                self.assertEqual(checked["migrationVersion"], 6)
+                self.assertEqual(checked["migrationVersion"], 7)
 
     def test_enrichment_scope_and_limit_are_explicit(self) -> None:
         parser_errors = (
             ["enrich-registration"],
             ["enrich-registration", "--all", "--lte-guid", "LTE"],
             ["enrich-registration", "--all", "--limit", "0"],
+            ["enrich-registration", "--all", "--no-write"],
         )
         for arguments in parser_errors:
             with self.subTest(arguments=arguments), patch(
@@ -87,6 +90,46 @@ class CliTests(unittest.TestCase):
             ), self.assertRaises(SystemExit) as raised:
                 main(arguments)
             self.assertEqual(raised.exception.code, 2)
+
+    def test_missing_archive_cli_sync_and_scope_validation(self) -> None:
+        parser_errors = (
+            ["missing-archive", "probe"],
+            ["missing-archive", "probe", "--all", "--lte-guid", "LTE"],
+            ["missing-archive", "probe", "--all", "--no-write"],
+            ["missing-archive", "sync-cohort", "--top-centile", "0"],
+            [
+                "missing-archive", "sync-cohort", "--player-id", "PLAYER",
+                "--top-centile", "0.01",
+            ],
+        )
+        for arguments in parser_errors:
+            with self.subTest(arguments=arguments), patch(
+                "sys.stderr", new_callable=io.StringIO
+            ), self.assertRaises(SystemExit) as raised:
+                main(arguments)
+            self.assertEqual(raised.exception.code, 2)
+
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            root = Path(temporary_directory)
+            write_env(root)
+            with working_directory(root), patch.dict(os.environ, {}, clear=True):
+                with patch("sys.stdout", new_callable=io.StringIO):
+                    self.assertEqual(main(["db-init"]), 0)
+                with patch("sys.stdout", new_callable=io.StringIO) as output:
+                    self.assertEqual(
+                        main(
+                            [
+                                "missing-archive", "sync-cohort",
+                                "--player-id", "PLAYER",
+                                "--reason", "manualRequest",
+                            ]
+                        ),
+                        0,
+                    )
+                    summary = json.loads(output.getvalue())
+                self.assertEqual(summary["addedPlayers"], 1)
+                self.assertEqual(summary["reason"], "manualRequest")
+                self.assertEqual(summary["pairsAdded"], 0)
 
     def test_enrichment_rejects_unknown_guid_after_lightweight_check(self) -> None:
         with tempfile.TemporaryDirectory() as temporary_directory:
@@ -108,7 +151,7 @@ class CliTests(unittest.TestCase):
                                 "YOUR-LTE-GUID",
                                 "--limit",
                                 "10",
-                                "--no-write",
+                                "--dry-run",
                             ]
                         ),
                         1,

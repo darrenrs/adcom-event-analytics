@@ -10,3 +10,4 @@ __pycache__/
 !.env.example
 deploy/systemd/*.env
 !deploy/systemd/*.env.example
+*.lock

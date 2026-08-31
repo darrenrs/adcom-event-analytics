@@ -43,7 +43,7 @@ The imported database currently contains 6,498,710 pending player-LTE rows.
 Stage 4 runs before missing-archive reconstruction and does not implement that
 later stage's two-request candidate workflow.
 
-Eligible LTEs have a completed fast ingestion, at least one player with
+Eligible LTEs have a completed ingest process, at least one player with
 `lteRegistrationStatus = 0`, and one of these methods:
 
 | Method | Registration fields written | Preserved source fields |
@@ -51,8 +51,11 @@ Eligible LTEs have a completed fast ingestion, at least one player with
 | `csvOldSchema` | `created`, `updated` | Segment ID/category/number and reported segment position |
 | `apiJsonIngest` / `apiJsonIngestDelayed` | `created`, `updated`, segment ID/category/number | Global result fields; reported segment position remains null |
 | `apiLive` / `apiLiveDelayed` | Same as imported JSON | Same as imported JSON |
+| `missingArchived` | `created`, `updated`, authoritative segment ID/category/number | Archived global result fields; reported segment position is cleared on segment mismatch |
 
-`csvNewSchema`, `missingArchived`, `unused`, and unclassified LTEs are excluded.
+`csvNewSchema`, `unused`, and unclassified LTEs are excluded. `missingArchived`
+LTEs are eligible only after their Stage 6 result-probe process is complete and
+they contain positive rows with `lteRegistrationStatus = 0`.
 The manually verified differences in
 `docs/known-player-count-discrepancies.md` are later observations rather than
 corrections to saved populations.
@@ -93,13 +96,13 @@ those methods have no source registration segment.
 
 ```text
 adcom-archive enrich-registration (--lte-guid GUID | --all)
-    [--limit TERMINAL_COMPLETIONS] [--no-write]
+    [--limit TERMINAL_COMPLETIONS] [--dry-run]
 ```
 
 `--all` is explicit so the complete historical job cannot start accidentally.
 `--limit` applies across the selected scope and counts terminal completions,
 not request attempts. With no limit, the command processes the entire selected
-scope. `--no-write` performs real requests, parsing, validation, comparison,
+scope. `--dry-run` performs real requests, parsing, validation, comparison,
 and reporting but changes no database or LTE lifecycle row.
 
 The command snapshots eligible LTEs and the progress denominator at startup,
@@ -177,12 +180,12 @@ the same transaction.
 
 Mocked tests cover positive mapping by method, 404, null, missing timestamps,
 score and segment conflicts, malformed responses, 429, 5xx, timeout, limits,
-no-write, batching, error lifecycle, exclusive locking, interruption, and
+dry-run, batching, error lifecycle, exclusive locking, interruption, and
 resume. The complete real job is never run automatically.
 
 After automated acceptance, the operator runs:
 
-1. a limited `--no-write` canary;
+1. a limited `--dry-run` canary;
 2. a limited real-write canary;
 3. an interruption/resume canary;
 4. the explicit `--all` job only after inspecting those results and adjusting
@@ -230,11 +233,11 @@ Begin only after registration enrichment is stable.
 - Probe every cohort-player/target-LTE pair. Audit creation and update metadata
   are observed source fields, not safe exclusion inputs.
 - Store positive archived results in the canonical database.
-- Store per-candidate pending, retry, not-found, found, and error
-  checkpoints in the separate operational work database.
+- Store per-candidate pending, retry, not-found, found, and error checkpoints
+  in canonical `missing_archived_probe` rows.
 - Leave positive matches at `lteRegistrationStatus = 0`; request registration
   only through the regular `enrich-registration` command.
-- Compute live progress from the work database, joined to canonical
+- Compute live progress from canonical probe rows joined to canonical
   `lteRegistrationStatus` for positive matches.
 - Retain the cumulative player and probe tables so returning players, an
   explicitly increased threshold, and manual additions do not repeat terminal

@@ -18,8 +18,13 @@ REQUIRED_TABLES = {
     "lte",
     "lte_player",
     "lte_registration_conflict",
+    "missing_archived_player",
+    "missing_archived_probe",
 }
-REQUIRED_INDEXES: set[str] = {"lte_player_player_idx"}
+REQUIRED_INDEXES: set[str] = {
+    "lte_player_player_idx",
+    "missing_archived_probe_status_idx",
+}
 REQUIRED_TRIGGERS = {
     "lte_unused_no_players_before_update",
     "lte_player_unused_before_insert",
@@ -67,6 +72,7 @@ def migrations() -> tuple[Migration, ...]:
         (4, "0004_defer_secondary_indexes.sql", False),
         (5, "0005_registration_enrichment.sql", True),
         (6, "0006_player_index.sql", False),
+        (7, "0007_missing_archive.sql", True),
     )
     result = []
     for version, name, requires_foreign_keys_off in definitions:
@@ -189,6 +195,7 @@ def check_database(
                 SELECT lteGuid, ingestFilePath, ingestFileSha256
                 FROM lte
                 WHERE ingestProcessStatus = 'complete'
+                  AND ingestMethod != 'missingArchived'
                 ORDER BY lteGuid
                 """
             ).fetchall()

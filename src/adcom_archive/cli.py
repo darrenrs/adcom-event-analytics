@@ -31,6 +31,12 @@ from adcom_archive.jobs.capture_scheduled import (
 )
 from adcom_archive.jobs.import_csv import IngestCsvCommandError, ingest_csv_files
 from adcom_archive.jobs.import_json import IngestJsonCommandError, ingest_json_files
+from adcom_archive.jobs.missing_archive import (
+    MissingArchiveCommandError,
+    missing_archive_status,
+    probe_missing_archive,
+    sync_cohort,
+)
 from adcom_archive.schedule import ScheduleError, refresh_schedule
 from adcom_archive.timestamps import format_timestamp, parse_timestamp
 
@@ -124,10 +130,58 @@ def build_parser() -> argparse.ArgumentParser:
         help="stop cleanly after this many terminal player completions",
     )
     enrichment_parser.add_argument(
-        "--no-write",
+        "--dry-run",
         action="store_true",
         help="make and validate real requests without changing the database",
     )
+
+    missing_parser = subparsers.add_parser(
+        "missing-archive",
+        help="manage and probe the cumulative missing-archive cohort",
+    )
+    missing_subparsers = missing_parser.add_subparsers(
+        dest="missing_archive_command", required=True
+    )
+
+    cohort_parser = missing_subparsers.add_parser(
+        "sync-cohort",
+        help="add top-centile or manual players to the cumulative cohort",
+    )
+    cohort_source = cohort_parser.add_mutually_exclusive_group()
+    cohort_source.add_argument(
+        "--top-centile",
+        type=_parse_top_centile,
+        metavar="FLOAT",
+        help="select players with any qualifying position in this top fraction",
+    )
+    cohort_source.add_argument("--player-id")
+    cohort_source.add_argument("--player-file", type=Path)
+    cohort_parser.add_argument("--reason")
+    cohort_parser.add_argument("--dry-run", action="store_true")
+
+    probe_parser = missing_subparsers.add_parser(
+        "probe",
+        help="probe one or all classified missing-archive LTEs",
+    )
+    probe_scope = probe_parser.add_mutually_exclusive_group(required=True)
+    probe_scope.add_argument("--lte-guid")
+    probe_scope.add_argument("--all", action="store_true")
+    probe_parser.add_argument("--player-id")
+    probe_parser.add_argument(
+        "--limit",
+        type=_parse_positive_int,
+        metavar="TERMINAL_COMPLETIONS",
+    )
+    probe_parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="make and validate real requests without changing the database",
+    )
+
+    status_parser = missing_subparsers.add_parser(
+        "status", help="report cumulative missing-archive progress"
+    )
+    status_parser.add_argument("--lte-guid")
     return parser
 
 
@@ -143,6 +197,7 @@ def main(arguments: Sequence[str] | None = None) -> int:
         "ingest-json": _ingest_json,
         "ingest-csv": _ingest_csv,
         "enrich-registration": _enrich_registration,
+        "missing-archive": _missing_archive,
     }
     try:
         return handlers[args.command](args)
@@ -163,10 +218,19 @@ def main(arguments: Sequence[str] | None = None) -> int:
             }
         )
         return 1
+    except MissingArchiveCommandError as exc:
+        _print_json(
+            {
+                "event": "missing_archive_failed",
+                "error": f"{type(exc).__name__}: {exc}",
+            }
+        )
+        return 1
     except (KeyboardInterrupt, asyncio.CancelledError, ScheduledCaptureInterrupted):
         event = {
             "capture-scheduled": "scheduled_capture_interrupted",
             "enrich-registration": "registration_enrichment_interrupted",
+            "missing-archive": "missing_archive_interrupted",
         }.get(args.command, f"{args.command.replace('-', '_')}_interrupted")
         _print_json({"event": event})
         return 130
@@ -456,7 +520,7 @@ def _enrich_registration(args: argparse.Namespace) -> int:
                 lte_guid=args.lte_guid,
                 all_ltes=args.all,
                 limit=args.limit,
-                no_write=args.no_write,
+                dry_run=args.dry_run,
             )
         )
     finally:
@@ -465,7 +529,7 @@ def _enrich_registration(args: argparse.Namespace) -> int:
     _print_json(
         {
             "event": "registration_enrichment_complete",
-            "noWrite": result.no_write,
+            "dryRun": result.dry_run,
             "requestedScope": result.requested_scope,
             "ltesSelected": result.ltes_selected,
             "intendedRows": result.intended_rows,
@@ -481,6 +545,119 @@ def _enrich_registration(args: argparse.Namespace) -> int:
         }
     )
     return 0
+
+
+def _missing_archive(args: argparse.Namespace) -> int:
+    config = load_config()
+    database_path = config.database_path()
+    check_database(
+        database_path,
+        verify_artifacts=False,
+        verify_integrity=False,
+    )
+    connection = connect_database(database_path)
+    try:
+        if args.missing_archive_command == "sync-cohort":
+            result = sync_cohort(
+                connection,
+                database_path=database_path,
+                top_centile=args.top_centile,
+                player_id=args.player_id,
+                player_file=args.player_file,
+                reason=args.reason,
+                dry_run=args.dry_run,
+            )
+            _print_json(
+                {
+                    "event": "missing_archive_cohort_synced",
+                    "dryRun": result.dry_run,
+                    "selectionMethod": result.selection_method,
+                    "topCentile": result.top_centile,
+                    "reason": result.reason,
+                    "requestedPlayers": result.requested_players,
+                    "existingPlayers": result.existing_players,
+                    "addedPlayers": result.added_players,
+                    "cohortTotal": result.cohort_total,
+                    "pairsAdded": result.pairs_added,
+                    "targetsReopened": result.targets_reopened,
+                }
+            )
+            return 0
+
+        if args.missing_archive_command == "status":
+            statuses = missing_archive_status(
+                connection, lte_guid=args.lte_guid
+            )
+            _print_json(
+                {
+                    "event": "missing_archive_status",
+                    "targets": [
+                        {
+                            "lteGuid": status.lte_guid,
+                            "processStatus": status.process_status,
+                            "enrichmentStatus": status.enrichment_status,
+                            "total": status.total,
+                            "pending": status.pending,
+                            "inProgress": status.in_progress,
+                            "notFound": status.not_found,
+                            "found": status.found,
+                            "error": status.error,
+                            "registrationsPending": status.registrations_pending,
+                        }
+                        for status in statuses
+                    ],
+                }
+            )
+            return 0
+
+        policy = EnrichmentPolicy(
+            concurrency=config.enrichment_concurrency(),
+            requests_per_second=config.enrichment_requests_per_second(),
+            timeout_seconds=config.api_timeout_seconds(),
+            absence_retry_delay_seconds=(
+                config.enrichment_absence_retry_delay_seconds()
+            ),
+            rate_limit_retry_delay_seconds=(
+                config.enrichment_rate_limit_retry_delay_seconds()
+            ),
+            transient_retry_delay_seconds=(
+                config.enrichment_transient_retry_delay_seconds()
+            ),
+        )
+        result = asyncio.run(
+            _run_missing_archive_with_signals(
+                connection=connection,
+                database_path=database_path,
+                api_base_url=config.api_base_url(),
+                api_token=config.api_token(),
+                policy=policy,
+                lte_guid=args.lte_guid,
+                all_ltes=args.all,
+                player_id=args.player_id,
+                limit=args.limit,
+                dry_run=args.dry_run,
+            )
+        )
+        _print_json(
+            {
+                "event": "missing_archive_probe_complete",
+                "dryRun": result.dry_run,
+                "requestedScope": result.requested_scope,
+                "targetsSelected": result.targets_selected,
+                "intendedPairs": result.intended_pairs,
+                "terminalBefore": result.terminal_before,
+                "incompleteAtStart": result.incomplete_at_start,
+                "terminalCompletions": result.terminal_completions,
+                "found": result.found,
+                "notFound": result.not_found,
+                "requestsAttempted": result.requests_attempted,
+                "ltesCompleted": result.ltes_completed,
+                "limitReached": result.limit_reached,
+            }
+        )
+        return 0
+    finally:
+        connection.close()
 
 
 async def _run_enrichment_with_signals(**kwargs):
@@ -506,6 +683,29 @@ async def _run_enrichment_with_signals(**kwargs):
             loop.remove_signal_handler(signal.SIGTERM)
 
 
+async def _run_missing_archive_with_signals(**kwargs):
+    loop = asyncio.get_running_loop()
+    task = asyncio.current_task()
+    signal_installed = False
+    if task is not None:
+        try:
+            loop.add_signal_handler(signal.SIGTERM, task.cancel)
+        except (NotImplementedError, RuntimeError, ValueError):
+            pass
+        else:
+            signal_installed = True
+    try:
+        return await probe_missing_archive(
+            **kwargs,
+            log=lambda event, message, error: emit_log(
+                event, message, error=error
+            ),
+        )
+    finally:
+        if signal_installed:
+            loop.remove_signal_handler(signal.SIGTERM)
+
+
 def _parse_cli_timestamp(value: str):
     try:
         return parse_timestamp(value)
@@ -520,6 +720,16 @@ def _parse_positive_int(value: str) -> int:
         raise argparse.ArgumentTypeError("must be an integer") from exc
     if parsed <= 0:
         raise argparse.ArgumentTypeError("must be positive")
+    return parsed
+
+
+def _parse_top_centile(value: str) -> float:
+    try:
+        parsed = float(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("must be a number") from exc
+    if not 0.0 < parsed <= 1.0:
+        raise argparse.ArgumentTypeError("must be greater than zero and at most one")
     return parsed
 
 

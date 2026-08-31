@@ -1,0 +1,83 @@
+{
+  "project": "adcom",
+  "data": null,
+  "status": "ok",
+  "error": null,
+  "resultMap": {
+    "resolvedPlayers": {
+      "objectArray": [
+        {
+          "playerId": "PLAYER",
+          "guid": "resolved-guid-is-ignored",
+          "project": "adcom",
+          "identifiers": null,
+          "images": null,
+          "customData": {
+            "avatarId": "ignored-current-avatar",
+            "lteRank": 3
+          },
+          "audit": {
+            "updated": "2024-01-02T00:00:00Z",
+            "created": "2024-01-01T00:00:00Z"
+          },
+          "sequence": 9
+        }
+      ],
+      "available": 1,
+      "offset": 0,
+      "count": 1
+    },
+    "results": {
+      "rootResults": {
+        "offsetResults": {
+          "archivedEntry": {
+            "playerId": "PLAYER",
+            "segmentId": "Fixture LTESILVER:4",
+            "root": "global",
+            "project": "adcom",
+            "leaderboardGuid": "TEST-LTE",
+            "teamId": null,
+            "originalTeamId": null,
+            "rankedScore": 101.5,
+            "score": 100.0,
+            "rootPosition": {
+              "position": 2,
+              "count": 20
+            },
+            "segmentPosition": {
+              "position": 1,
+              "count": 5
+            }
+          },
+          "rankedEntry": null
+        },
+        "topResults": null
+      }
+    },
+    "segmentResults": {
+      "offsetResults": {
+        "archivedEntry": {
+          "playerId": "PLAYER",
+          "segmentId": "Fixture LTESILVER:4",
+          "root": "global",
+          "project": "adcom",
+          "leaderboardGuid": "TEST-LTE",
+          "teamId": null,
+          "originalTeamId": null,
+          "rankedScore": 101.5,
+          "score": 100.0,
+          "rootPosition": {
+            "position": 2,
+            "count": 20
+          },
+          "segmentPosition": {
+            "position": 1,
+            "count": 5
+          }
+        },
+        "rankedEntry": null
+      },
+      "topResults": null
+    }
+  }
+}

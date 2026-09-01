@@ -233,8 +233,8 @@ Begin only after registration enrichment is stable.
 - Probe every cohort-player/target-LTE pair. Audit creation and update metadata
   are observed source fields, not safe exclusion inputs.
 - Store positive archived results in the canonical database.
-- Store per-candidate pending, retry, not-found, found, and error checkpoints
-  in canonical `missing_archived_probe` rows.
+- Store per-candidate pending, retry, not-found, found, found-excluded, and
+  error checkpoints in canonical `missing_archived_probe` rows.
 - Leave positive matches at `lteRegistrationStatus = 0`; request registration
   only through the regular `enrich-registration` command.
 - Compute live progress from canonical probe rows joined to canonical

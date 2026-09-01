@@ -467,6 +467,7 @@ crosses a new target with the existing cohort. Neither operation reads
 playermeta timestamps or creates a skipped state. For each pair:
 
 - a canary-confirmed API absence is `notFound`;
+- a valid HTTP 200 archived entry under `root = sandbox` is `foundExcluded`;
 - an API failure is `error`;
 - an existing matching canonical participant is reconciled as `found`; and
 - otherwise an individual `/results` request is required.
@@ -490,6 +491,7 @@ CREATE TABLE missing_archived_probe (
                 'inProgress',
                 'notFound',
                 'found',
+                'foundExcluded',
                 'error'
             )
         ),
@@ -533,7 +535,7 @@ Field semantics are:
 | `lastAttemptStartedAt` | Local time the most recent result request was durably claimed |
 | `resultsObservedAt` | Response-completion time when a response was received; for canonical reconciliation, the existing `playerObservedAt` |
 | `processedAt` | Local time the latest terminal or error checkpoint committed |
-| `lastError` | Python-style diagnostic for an incomplete `error`, following `ingestEnrichmentLastError`; null for pending, in-progress, and terminal success/absence |
+| `lastError` | Most recent Python-style probe error; preserved as historical diagnostic context across retry, reconciliation, and terminal success/absence |
 
 At command startup, the application resolves an explicit `lteGuid` through the
 canonical `lte` table and verifies that every target it will process is
@@ -549,6 +551,7 @@ Probe statuses mean:
 | `inProgress` | The latest attempt was durably claimed before its request began |
 | `notFound` | The canary-confirmed semantic negative response was observed |
 | `found` | A matching canonical positive result exists |
+| `foundExcluded` | A valid archived result exists under the sandbox/cheaterboard root and is intentionally excluded from the global archive |
 | `error` | Work is incomplete and requires retry or operator action |
 
 Both synchronization directions insert only absent `(lteKey, playerId)` pairs.
@@ -629,6 +632,19 @@ A later API observation does not overwrite a saved positive global result.
 Reconciliation of an existing `(lteKey, playerId)` requires exact agreement on
 the authoritative result fields or stops as a canonical conflict.
 
+### Found but globally excluded response
+
+A structurally valid HTTP 200 archived entry with `root = sandbox` means the
+player was found in the event but had been moved to the cheaterboard. It becomes
+terminal `foundExcluded` after one request. The parser still validates the
+response project, requested player ID, leaderboard GUID, positions, scores,
+segment fields, and resolved-player shape. It does not create an `lte_player`
+row because the canonical archive contains global leaderboard results only.
+The probe retains HTTP status 200 and both observation/processing timestamps.
+
+Roots other than `global` and `sandbox` remain malformed and stop after the
+normal bounded malformed-response retry.
+
 ### Normal not-found response
 
 The accepted real nonparticipant response is HTTP 404 with this exact semantic
@@ -682,6 +698,7 @@ nonparticipant response is a normal terminal result and is not retried.
 | Malformed response | Pause all workers using the transient delay | Checkpoint error and abort |
 | 400/401/403 and other unexpected 4xx | No retry | Abort immediately |
 | Canary-confirmed ordinary negative | No retry | Terminal `notFound` |
+| Valid sandbox/cheaterboard result | No retry | Terminal `foundExcluded` |
 
 A valid second response succeeds regardless of the first failure. There is no
 third attempt within one invocation. Resume preserves committed terminal work.
@@ -756,13 +773,16 @@ not terminal. An existing conflicting canonical row stops the command. A
 crash before the combined commit leaves no positive fact and the result
 request may safely be retried.
 
-### Negative and error commit
+### Non-canonical terminal and error commit
 
 A semantic negative updates only the canonical probe row to `notFound` and
 stores its response-completion and processing timestamps. It creates no
-`lte_player` row. An incomplete failure stores status/error diagnostics and
-remains resumable. `lastError` uses the same ordinary Python-style error text
-as `ingestEnrichmentLastError`. It does not store response hashes, excerpts, or
+`lte_player` row. A valid sandbox result similarly updates only the probe row
+to `foundExcluded`, stores HTTP 200 and its timestamps, and creates no canonical
+player row. An incomplete failure stores status/error diagnostics and remains
+resumable. `lastError` uses the same ordinary Python-style error text and
+historical-preservation behavior as `ingestEnrichmentLastError`. It does not
+store response hashes, excerpts, or
 full raw bodies; an operator investigates a real error from the checkpoint and
 normal logs.
 
@@ -836,6 +856,7 @@ Result-terminal states are:
 ```text
 notFound
 found
+foundExcluded
 ```
 
 `error`, `inProgress`, and `pending` are incomplete. Full reconstruction
@@ -862,14 +883,16 @@ ingestEnrichmentLastError = null
 The process remains `inProgress` across `--limit`, Ctrl-C, and ordinary resume;
 the original start is preserved. A repeated terminal request failure sets the
 LTE process to `error`, records its finish and last error, and leaves all
-terminal probe rows intact. Explicitly resuming an errored target starts a new
-current process attempt: it sets a new process start and clears the prior
-finish and last error.
+terminal probe rows intact. Explicitly resuming an errored target preserves the
+original process start and last error while clearing the prior finish. A
+previously completed target reopened by newly added cohort players begins a new
+process cycle and receives a new start time.
 
 The process becomes `complete` only when every expected current cohort/target
-pair is `found` or `notFound`. No `pending`, `inProgress`, or `error` pair may
-remain. Completion records the process finish and clears the process last
-error.
+pair is `found`, `foundExcluded`, or `notFound`. No `pending`, `inProgress`, or
+`error` pair may remain. Completion records the process finish and clears the
+active error status while preserving the most recent process error as
+historical diagnostic context.
 
 At process completion:
 
@@ -886,8 +909,9 @@ registration `inProgress`, `error`, and `complete` states.
 
 When `sync-cohort` inserts one or more new pairs for a previously complete
 target, the same transaction reopens its process as `inProgress`, sets a new
-process start, and clears the process finish and error. Process dates describe
-the current or most recent cohort-expansion cycle; per-pair rows preserve the
+process start, clears the process finish, and preserves any historical process
+error. Process dates describe the current or most recent cohort-expansion
+cycle; per-pair rows preserve the
 durable history needed to avoid repeated probes, so no run-history table is
 required.
 
@@ -916,7 +940,7 @@ Each invocation reports at least:
 - configured `topCentile` or manual source and reason, if any;
 - cohort counts by `selectionMethod` and manual `reason`;
 - existing and newly inserted probe pairs;
-- not-found, found, pending, in-progress, and error counts;
+- not-found, found, found-excluded, pending, in-progress, and error counts;
 - result requests and retries attempted in this invocation; and
 - found registrations pending and terminal in canonical state.
 
@@ -964,6 +988,10 @@ Mocked tests must cover:
 - new-player crossing with all existing targets;
 - combined target preparation and probing for one explicit GUID;
 - migration `0007` preservation and revised `missingArchived` lifecycle checks;
+- migration `0008` preservation of live probe state while adding
+  `foundExcluded`;
+- migration `0009` preservation of LTE rows while retaining historical process
+  errors across retry and completion;
 - canonical foreign-key enforcement for both cumulative tables;
 - proof that `probe --all` never classifies null-method LTEs;
 - dry-run behavior before and after target preparation;
@@ -971,6 +999,8 @@ Mocked tests must cover:
 - proof that playermeta timestamps never change cohort or pair creation;
 - HTTP 200 found response with `data = null` and archived entry under
   `resultMap`;
+- HTTP 200 sandbox/cheaterboard result mapped terminally to `foundExcluded`
+  without a canonical player row;
 - matching, sparse, absent, duplicate, and mismatched resolved-player payloads;
 - rejection of current resolved-player custom data while preserving accepted
   sequence and audit metadata canonically;

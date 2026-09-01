@@ -140,6 +140,13 @@ revises `missingArchived` to use normal process lifecycle fields without a
 full-board artifact and creates `missing_archived_player`,
 `missing_archived_probe`, and the probe status index.
 
+Migration `0008` adds terminal `foundExcluded` probe outcomes for valid
+sandbox/cheaterboard results while preserving the live Stage 6 ledger.
+
+Migration `0009` aligns process error history with enrichment error history.
+It permits `ingestProcessLastError` to remain populated during retry and after
+successful completion while preserving every existing LTE row.
+
 ## Permanent and operational databases
 
 The permanent canonical database contains the archival facts in `lte` and

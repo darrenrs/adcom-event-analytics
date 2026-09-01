@@ -309,6 +309,7 @@ class JsonIngestionTests(unittest.TestCase):
             row = connection.execute("SELECT * FROM lte WHERE lteKey=?", (lte_key,)).fetchone()
             self.assertEqual(row["ingestProcessStatus"], "error")
             self.assertIn("rankedScore", row["ingestProcessLastError"])
+            original_error = row["ingestProcessLastError"]
             self.assertEqual(
                 connection.execute("SELECT COUNT(*) FROM lte_player").fetchone()[0], 0
             )
@@ -327,7 +328,7 @@ class JsonIngestionTests(unittest.TestCase):
             self.assertEqual(row["ingestMethod"], JSON_METHOD_DELAYED)
             self.assertEqual(row["ingestProcessStatus"], "complete")
             self.assertEqual(row["ingestProcessDateStart"], "2026-08-13T20:00:00.000000Z")
-            self.assertIsNone(row["ingestProcessLastError"])
+            self.assertEqual(row["ingestProcessLastError"], original_error)
             players = connection.execute("SELECT * FROM lte_player").fetchall()
             self.assertEqual(len(players), 2)
             self.assertTrue(all(player["customDataAccepted"] == 0 for player in players))

@@ -466,6 +466,9 @@ ingestProcessDateFinish      = null
 ingestProcessLastError       = null
 ```
 
+The null error is for a first attempt. An explicit retry preserves the most
+recent process error while clearing the prior finish timestamp.
+
 On terminal parsing, validation, or merge failure, conditionally mark the same
 matching `inProgress` row as `error`; never overwrite a concurrently advanced
 state. An unknown LTE or invalid filename has no safe row for durable status.

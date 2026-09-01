@@ -73,6 +73,8 @@ def migrations() -> tuple[Migration, ...]:
         (5, "0005_registration_enrichment.sql", True),
         (6, "0006_player_index.sql", False),
         (7, "0007_missing_archive.sql", True),
+        (8, "0008_found_excluded_probe.sql", True),
+        (9, "0009_process_error_history.sql", True),
     )
     result = []
     for version, name, requires_foreign_keys_off in definitions:

@@ -63,6 +63,33 @@ class IndividualResultParserTests(unittest.TestCase):
             result.playermeta_audit_updated, "2024-01-02T00:00:00.000000Z"
         )
 
+    def test_sandbox_root_is_valid_but_distinct_from_global(self) -> None:
+        payload = found_payload()
+        payload["resultMap"]["results"]["rootResults"]["offsetResults"][
+            "archivedEntry"
+        ]["root"] = "sandbox"
+        payload["resultMap"]["segmentResults"] = None
+        result = parse_individual_result(
+            payload,
+            lte_guid=LTE_GUID,
+            lte_name="Fixture LTE",
+            player_id=PLAYER_ID,
+            observed_at="observed",
+        )
+        self.assertEqual(result.root, "sandbox")
+
+        payload["resultMap"]["results"]["rootResults"]["offsetResults"][
+            "archivedEntry"
+        ]["root"] = "unknown"
+        with self.assertRaisesRegex(IndividualResultError, "global or sandbox"):
+            parse_individual_result(
+                payload,
+                lte_guid=LTE_GUID,
+                lte_name="Fixture LTE",
+                player_id=PLAYER_ID,
+                observed_at="observed",
+            )
+
     def test_resolved_player_is_optional_but_duplicate_or_mismatch_is_not(self) -> None:
         sparse = parse_individual_result(
             found_payload(resolved=None),

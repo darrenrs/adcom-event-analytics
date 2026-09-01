@@ -181,7 +181,6 @@ CREATE TABLE lte (
             ingestProcessStatus = 'inProgress'
             AND ingestProcessDateStart IS NOT NULL
             AND ingestProcessDateFinish IS NULL
-            AND ingestProcessLastError IS NULL
         )
         OR
         (
@@ -195,7 +194,6 @@ CREATE TABLE lte (
             ingestProcessStatus = 'complete'
             AND ingestProcessDateStart IS NOT NULL
             AND ingestProcessDateFinish IS NOT NULL
-            AND ingestProcessLastError IS NULL
         )
     ),
 
@@ -296,9 +294,9 @@ CREATE TABLE lte (
 | `ingestFilePath` | Absolute path of the selected imported or captured artifact |
 | `ingestFileSha256` | Lowercase SHA-256 of the exact artifact processed |
 | `ingestProcessStatus` | State of the method-specific capture/import or missing-player probe phase |
-| `ingestProcessDateStart` | When the current process run entered `inProgress` |
+| `ingestProcessDateStart` | Start of the current logical process cycle; preserved across interruption and error resume, but reset when completed work is reopened for a later additive cycle |
 | `ingestProcessDateFinish` | When the current process run ended as `complete` or `error` |
-| `ingestProcessLastError` | Most recent terminal process error; cleared on retry/success |
+| `ingestProcessLastError` | Most recent terminal process error; preserved as history after retry/success |
 | `ingestEnrichmentStatus` | State of the method-specific per-player request phase |
 | `ingestEnrichmentDateStart` | First-ever registration request attempt for this LTE; preserved across resume and retry |
 | `ingestEnrichmentDateFinish` | Most recent terminal `complete` or `error` time; cleared while work resumes |
@@ -491,7 +489,7 @@ The timestamps deliberately describe different clocks and historical layers.
 |---|---|---|
 | `lteDateFrom` | Schedule API | Scheduled LTE start |
 | `lteDateTo` | Schedule API | Scheduled LTE end |
-| `ingestProcessDateStart` | Local system | Start of current fast-process run |
+| `ingestProcessDateStart` | Local system | Start of the current logical process cycle |
 | `ingestProcessDateFinish` | Local system | Terminal finish of current fast-process run |
 | `ingestEnrichmentDateStart` | Local system | First-ever registration request attempt for the LTE |
 | `ingestEnrichmentDateFinish` | Local system | Terminal finish of current enrichment run |
@@ -683,12 +681,14 @@ For each eligible candidate:
 
 1. Request individual `/results` for every player/LTE pair.
 2. Checkpoint a negative response without creating an `lte_player` row.
-3. For a positive archived entry, insert global result, playermeta observation,
+3. Checkpoint a valid sandbox/cheaterboard archived entry as `foundExcluded`
+   without creating an `lte_player` row.
+4. For a positive global archived entry, insert global result, playermeta observation,
    segment ID, and `segmentPositionReported`.
-4. Set `customDataAccepted` false and discard current avatar/LTE rank.
-5. Leave `lteRegistrationStatus = 0` for the regular `enrich-registration`
+5. Set `customDataAccepted` false and discard current avatar/LTE rank.
+6. Leave `lteRegistrationStatus = 0` for the regular `enrich-registration`
    command.
-6. Let that command store registration dates and the authoritative
+7. Let that command store registration dates and the authoritative
    registration segment ID.
 
 ## No activity-based missing-event exclusions
@@ -747,7 +747,8 @@ Reprocessing the same SHA-256 should be a no-op. A changed artifact must be full
 For `missingArchived`, the corresponding process is the complete cumulative
 candidate/target probe population rather than a fast full-board import. It uses
 the same process statuses and timestamps, becomes complete only when every
-probe is `found` or `notFound`, and retains no artifact path or hash.
+probe is `found`, `foundExcluded`, or `notFound`, and retains no artifact path
+or hash.
 
 ### Enrichment
 
@@ -759,9 +760,10 @@ probe is `found` or `notFound`, and retains no artifact path or hash.
 6. Never mark transiently failed registration work processed.
 7. Mark enrichment complete only after the method's entire intended population reaches terminal results.
 
-For `missingArchived`, terminal candidate outcomes are not found and found.
-Every found player's registration must also reach a terminal result before LTE
-enrichment is complete.
+For `missingArchived`, terminal candidate outcomes are not found, found global,
+and found excluded from the global leaderboard. Only globally found players
+enter `lte_player`; every such player's registration must also reach a terminal
+result before LTE enrichment is complete.
 
 ## Canonical missing-archive checkpoints
 
@@ -776,9 +778,9 @@ Both tables are retained operational state. Their canonical foreign keys and
 shared transactions make cohort membership, target lifecycle, probe outcomes,
 and positive `lte_player` insertion one backup and one consistency boundary.
 `resultsObservedAt` is the response-completion time of a terminal `/results`
-observation, including a not-found result. A positive result copies the same
-time into `lte_player.playerObservedAt`; `processedAt` is the local checkpoint
-commit time.
+observation, including not-found and found-excluded results. A positive global
+result copies the same time into `lte_player.playerObservedAt`; `processedAt`
+is the local checkpoint commit time.
 
 ## Validation requirements
 

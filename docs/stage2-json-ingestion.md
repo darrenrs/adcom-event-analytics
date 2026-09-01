@@ -389,7 +389,8 @@ Preserve the original process start. Temporary staging is disposable and may be
 rebuilt from the beginning.
 
 If a prior run is `error`, an explicit rerun may start again. Replace its start,
-path, and hash; clear finish and error; and enter `inProgress`.
+path, and hash; clear the finish, preserve the historical error, and enter
+`inProgress`.
 Invoking the command again is the explicit retry; no separate retry option is
 required.
 
@@ -411,7 +412,7 @@ In one `BEGIN IMMEDIATE` transaction:
 3. Insert the complete staged population into `lte_player`.
 4. Set `ingestProcessStatus = complete`.
 5. Set `ingestProcessDateFinish` to current UTC time.
-6. Clear `ingestProcessLastError`.
+6. Preserve `ingestProcessLastError` as historical diagnostic context.
 7. Commit.
 
 Leave all enrichment fields null. JSON registration enrichment is a later

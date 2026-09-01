@@ -601,6 +601,7 @@ def _missing_archive(args: argparse.Namespace) -> int:
                             "inProgress": status.in_progress,
                             "notFound": status.not_found,
                             "found": status.found,
+                            "foundExcluded": status.found_excluded,
                             "error": status.error,
                             "registrationsPending": status.registrations_pending,
                         }
@@ -649,6 +650,7 @@ def _missing_archive(args: argparse.Namespace) -> int:
                 "incompleteAtStart": result.incomplete_at_start,
                 "terminalCompletions": result.terminal_completions,
                 "found": result.found,
+                "foundExcluded": result.found_excluded,
                 "notFound": result.not_found,
                 "requestsAttempted": result.requests_attempted,
                 "ltesCompleted": result.ltes_completed,

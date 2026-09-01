@@ -116,6 +116,7 @@ class ProbeSummary:
     incomplete_at_start: int
     terminal_completions: int
     found: int
+    found_excluded: int
     not_found: int
     requests_attempted: int
     ltes_completed: int
@@ -131,12 +132,20 @@ class MissingArchiveStatus:
     in_progress: int
     not_found: int
     found: int
+    found_excluded: int
     error: int
     registrations_pending: int
 
     @property
     def total(self) -> int:
-        return self.pending + self.in_progress + self.not_found + self.found + self.error
+        return (
+            self.pending
+            + self.in_progress
+            + self.not_found
+            + self.found
+            + self.found_excluded
+            + self.error
+        )
 
 
 Clock = Callable[[], datetime]
@@ -381,7 +390,8 @@ async def probe_missing_archive(
                 max_keepalive_connections=policy.concurrency,
             ),
         )
-        completed = found = not_found = requests = ltes_completed = 0
+        completed = found = found_excluded = not_found = requests = 0
+        ltes_completed = 0
         limit_reached = False
         try:
             for target in targets:
@@ -404,6 +414,7 @@ async def probe_missing_archive(
                 )
                 completed += target_result.terminal_completions
                 found += target_result.found
+                found_excluded += target_result.found_excluded
                 not_found += target_result.not_found
                 requests += target_result.requests_attempted
                 ltes_completed += target_result.ltes_completed
@@ -423,6 +434,7 @@ async def probe_missing_archive(
         incomplete,
         completed,
         found,
+        found_excluded,
         not_found,
         requests,
         ltes_completed,
@@ -459,6 +471,8 @@ def missing_archive_status(
             SUM(CASE WHEN probe.status='inProgress' THEN 1 ELSE 0 END) AS inProgress,
             SUM(CASE WHEN probe.status='notFound' THEN 1 ELSE 0 END) AS notFound,
             SUM(CASE WHEN probe.status='found' THEN 1 ELSE 0 END) AS found,
+            SUM(CASE WHEN probe.status='foundExcluded' THEN 1 ELSE 0 END)
+                AS foundExcluded,
             SUM(CASE WHEN probe.status='error' THEN 1 ELSE 0 END) AS error,
             COALESCE((
                 SELECT COUNT(*) FROM lte_player
@@ -479,7 +493,8 @@ def missing_archive_status(
             row["lteGuid"], row["ingestProcessStatus"],
             row["ingestEnrichmentStatus"], row["pending"] or 0,
             row["inProgress"] or 0, row["notFound"] or 0, row["found"] or 0,
-            row["error"] or 0, row["registrationsPending"],
+            row["foundExcluded"] or 0, row["error"] or 0,
+            row["registrationsPending"],
         )
         for row in rows
     )
@@ -499,7 +514,7 @@ async def _process_target(
     clock: Clock,
     logger: LogCallback,
 ) -> ProbeSummary:
-    completed = found = not_found = requests = 0
+    completed = found = found_excluded = not_found = requests = 0
     after_player_id: str | None = None
     limit_reached = False
     next_progress = PROGRESS_BATCH_SIZE
@@ -558,6 +573,7 @@ async def _process_target(
             completed += 1
             requests += result.attempts
             found += result.status == "found"
+            found_excluded += result.status == "foundExcluded"
             not_found += result.status == "notFound"
             if not dry_run:
                 try:
@@ -619,7 +635,7 @@ async def _process_target(
         limit_reached = True
     return ProbeSummary(
         dry_run, target.lte_guid, 1, 0, 0, 0, completed, found,
-        not_found, requests, lte_completed, limit_reached,
+        found_excluded, not_found, requests, lte_completed, limit_reached,
     )
 
 
@@ -726,7 +742,8 @@ async def _request_terminal_probe(
             )
             await gate.pause(policy.transient_retry_delay_seconds)
             continue
-        return TerminalProbe(work, "found", observed_at, 200, attempt, parsed)
+        status = "found" if parsed.root == "global" else "foundExcluded"
+        return TerminalProbe(work, status, observed_at, 200, attempt, parsed)
     raise AssertionError("two-attempt loop did not return or raise")
 
 
@@ -745,8 +762,7 @@ def _claim_probe_attempt(
                 lastHttpStatus=NULL,
                 lastAttemptStartedAt=?,
                 resultsObservedAt=NULL,
-                processedAt=NULL,
-                lastError=NULL
+                processedAt=NULL
             WHERE lteKey=? AND playerId=?
               AND status IN ('pending', 'inProgress', 'error')
             """,
@@ -778,7 +794,7 @@ def _commit_terminal_probe(
             """
             UPDATE missing_archived_probe
             SET status=?, lastHttpStatus=?, resultsObservedAt=?,
-                processedAt=?, lastError=NULL
+                processedAt=?
             WHERE lteKey=? AND playerId=?
               AND status IN ('pending', 'inProgress', 'error')
             """,
@@ -984,7 +1000,7 @@ def _reconcile_existing_players(
                 WHERE lte_player.lteKey=probe.lteKey
                   AND lte_player.playerId=probe.playerId
             ),
-            processedAt=?, lastError=NULL
+            processedAt=?
         WHERE {' AND '.join(predicates)}
           AND EXISTS (
               SELECT 1 FROM lte_player
@@ -1004,11 +1020,15 @@ def _reopen_process(
     connection.execute(
         """
         UPDATE lte
-        SET ingestProcessStatus='inProgress', ingestProcessDateStart=?,
-            ingestProcessDateFinish=NULL, ingestProcessLastError=NULL
+        SET ingestProcessStatus='inProgress',
+            ingestProcessDateStart=CASE
+                WHEN ingestProcessStatus='complete' THEN ?
+                ELSE coalesce(ingestProcessDateStart, ?)
+            END,
+            ingestProcessDateFinish=NULL
         WHERE lteKey=? AND ingestMethod='missingArchived'
         """,
-        (started_at, lte_key),
+        (started_at, started_at, lte_key),
     )
 
 
@@ -1020,7 +1040,7 @@ def _complete_process_if_ready(
     incomplete = connection.execute(
         """
         SELECT COUNT(*) FROM missing_archived_probe
-        WHERE lteKey=? AND status NOT IN ('found', 'notFound')
+        WHERE lteKey=? AND status NOT IN ('found', 'foundExcluded', 'notFound')
         """,
         (lte_key,),
     ).fetchone()[0]
@@ -1034,8 +1054,7 @@ def _complete_process_if_ready(
     connection.execute(
         """
         UPDATE lte
-        SET ingestProcessStatus='complete', ingestProcessDateFinish=?,
-            ingestProcessLastError=NULL
+        SET ingestProcessStatus='complete', ingestProcessDateFinish=?
         WHERE lteKey=? AND ingestMethod='missingArchived'
         """,
         (completed_at, lte_key),
@@ -1153,7 +1172,10 @@ def _next_probe_wave(
             LEFT JOIN lte_player AS canonical
               ON canonical.lteKey=? AND canonical.playerId=cohort.playerId
             WHERE canonical.playerId IS NULL
-              AND (probe.status IS NULL OR probe.status NOT IN ('found', 'notFound'))
+              AND (
+                  probe.status IS NULL
+                  OR probe.status NOT IN ('found', 'foundExcluded', 'notFound')
+              )
               AND (? IS NULL OR cohort.playerId=?)
               AND (? IS NULL OR cohort.playerId>?)
             ORDER BY cohort.playerId
@@ -1169,7 +1191,7 @@ def _next_probe_wave(
             """
             SELECT playerId FROM missing_archived_probe
             WHERE lteKey=?
-              AND status NOT IN ('found', 'notFound')
+              AND status NOT IN ('found', 'foundExcluded', 'notFound')
               AND (? IS NULL OR playerId=?)
               AND (? IS NULL OR playerId>?)
             ORDER BY playerId
@@ -1210,7 +1232,7 @@ def _scope_counts(
               ON canonical.lteKey=? AND canonical.playerId=cohort.playerId
             WHERE (
                 canonical.playerId IS NOT NULL
-                OR probe.status IN ('found', 'notFound')
+                OR probe.status IN ('found', 'foundExcluded', 'notFound')
             )
               AND (? IS NULL OR cohort.playerId=?)
             """,
@@ -1237,7 +1259,10 @@ def _derived_incomplete_count(
         LEFT JOIN lte_player AS canonical
           ON canonical.lteKey=? AND canonical.playerId=cohort.playerId
         WHERE canonical.playerId IS NULL
-          AND (probe.status IS NULL OR probe.status NOT IN ('found', 'notFound'))
+          AND (
+              probe.status IS NULL
+              OR probe.status NOT IN ('found', 'foundExcluded', 'notFound')
+          )
           AND (? IS NULL OR cohort.playerId=?)
         """,
         (target.lte_key, target.lte_key, player_id, player_id),

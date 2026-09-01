@@ -16,6 +16,7 @@ class IndividualResultError(ValueError):
 
 @dataclass(frozen=True)
 class IndividualResult:
+    root: str
     player_id: str
     position: int
     player_count: int
@@ -31,6 +32,7 @@ class IndividualResult:
 
 @dataclass(frozen=True)
 class _ArchivedEntry:
+    root: str
     player_id: str
     position: int
     player_count: int
@@ -108,6 +110,7 @@ def parse_individual_result(
 
     resolved = _parse_resolved_player(result_map.get("resolvedPlayers"), player_id)
     return IndividualResult(
+        root=archived.root,
         player_id=archived.player_id,
         position=archived.position,
         player_count=archived.player_count,
@@ -154,8 +157,11 @@ def _parse_archived_entry(
         )
     if entry.get("project") != "adcom":
         raise IndividualResultError(f"{name}.project is not adcom")
-    if entry.get("root") != "global":
-        raise IndividualResultError(f"{name}.root is not global")
+    root = entry.get("root")
+    if root not in ("global", "sandbox"):
+        raise IndividualResultError(
+            f"{name}.root must be global or sandbox"
+        )
 
     root_position = _object(entry.get("rootPosition"), f"{name}.rootPosition")
     position, player_count = _position(root_position, f"{name}.rootPosition")
@@ -174,6 +180,7 @@ def _parse_archived_entry(
         )
 
     return _ArchivedEntry(
+        root,
         player_id,
         position,
         player_count,

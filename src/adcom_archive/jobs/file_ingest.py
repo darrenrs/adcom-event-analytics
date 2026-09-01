@@ -136,8 +136,7 @@ def enter_in_progress(
                 UPDATE lte
                 SET ingestMethod = ?, ingestFilePath = ?, ingestFileSha256 = ?,
                     ingestProcessStatus = 'inProgress',
-                    ingestProcessDateStart = ?, ingestProcessDateFinish = NULL,
-                    ingestProcessLastError = NULL
+                    ingestProcessDateStart = ?, ingestProcessDateFinish = NULL
                 WHERE lteKey = ?
                 """,
                 (
@@ -191,7 +190,7 @@ def complete_process(
         """
         UPDATE lte
         SET ingestProcessStatus = 'complete',
-            ingestProcessDateFinish = ?, ingestProcessLastError = NULL
+            ingestProcessDateFinish = ?
         WHERE lteKey = ?
           AND ingestMethod = ?
           AND ingestFilePath = ?

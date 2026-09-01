@@ -68,14 +68,14 @@ class CliTests(unittest.TestCase):
                     self.assertEqual(main(["db-init"]), 0)
                     initialized = json.loads(output.getvalue())
                 self.assertEqual(
-                    initialized["appliedMigrations"], [1, 2, 3, 4, 5, 6, 7]
+                    initialized["appliedMigrations"], [1, 2, 3, 4, 5, 6, 7, 8, 9]
                 )
                 self.assertTrue(database.is_file())
 
                 with patch("sys.stdout", new_callable=io.StringIO) as output:
                     self.assertEqual(main(["db-check"]), 0)
                     checked = json.loads(output.getvalue())
-                self.assertEqual(checked["migrationVersion"], 7)
+                self.assertEqual(checked["migrationVersion"], 9)
 
     def test_enrichment_scope_and_limit_are_explicit(self) -> None:
         parser_errors = (

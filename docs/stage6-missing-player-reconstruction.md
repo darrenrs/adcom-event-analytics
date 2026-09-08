@@ -145,9 +145,10 @@ last-activity skip and performs no preliminary audit-refresh request.
 
 ## Canonical target LTEs
 
-The known Stage 6 target universe contains 113 ended LTEs with missing
-full-board coverage, but targets are admitted incrementally. A real probe for
-one explicit `--lte-guid` first classifies only that canonical `lte` row as:
+The known Stage 6 target universe contains ended LTEs with missing full-board
+coverage. A real probe for one explicit `--lte-guid`, or `probe --all` for all
+eligible targets, first classifies each selected unclassified canonical `lte`
+row as:
 
 ```text
 ingestMethod = missingArchived
@@ -168,17 +169,12 @@ WHERE ingestMethod = 'missingArchived'
 ORDER BY lteDateFrom, lteKey;
 ```
 
-The first accepted target is LTE key 216:
-
-```text
-lteGuid = a1ad5f84-ee9f-4ba2-aa3a-dcce42e7788f
-lteName = fusvehicle
-```
-
-The two earlier unclassified targets remain untouched until their known bugs
-are understood. `probe --all` means all already classified
-`missingArchived` LTEs; it never silently classifies every unclassified,
-active, or scheduled LTE.
+`probe --all` selects both existing `missingArchived` LTEs and unclassified
+LTEs that have ended, have no full-board artifact, and have no process or
+enrichment lifecycle state. It excludes active or future LTEs, artifact-backed
+LTEs, and every LTE already assigned another ingest method. This gives `--all`
+the same operational meaning as registration enrichment while retaining a
+strict eligibility boundary.
 
 ## Cumulative canonical state
 
@@ -382,11 +378,12 @@ adcom-archive missing-archive sync-cohort
     --reason neverMissedRecordedLtes
 ```
 
-There is no public `add-target` command. A real `probe --lte-guid` performs an
-idempotent target-preparation phase before its first request:
+There is no public `add-target` command. A real `probe --lte-guid` or
+`probe --all` performs an idempotent target-preparation phase before its first
+request:
 
 1. require a nonempty, valid cumulative cohort;
-2. validate that the explicit LTE is ended and has no incompatible ingest
+2. validate that each selected LTE is ended and has no incompatible ingest
    method or full-board artifact;
 3. in one canonical transaction, change a null `ingestMethod` to
    `missingArchived` or verify the existing method;
@@ -870,8 +867,8 @@ Target preparation atomically sets:
 
 ```text
 ingestMethod = missingArchived
-ingestProcessStatus = inProgress
-ingestProcessDateStart = preparation time
+ingestProcessStatus = queued
+ingestProcessDateStart = null
 ingestProcessDateFinish = null
 ingestProcessLastError = null
 ingestEnrichmentStatus = null
@@ -880,19 +877,21 @@ ingestEnrichmentDateFinish = null
 ingestEnrichmentLastError = null
 ```
 
-The process remains `inProgress` across `--limit`, Ctrl-C, and ordinary resume;
-the original start is preserved. A repeated terminal request failure sets the
-LTE process to `error`, records its finish and last error, and leaves all
-terminal probe rows intact. Explicitly resuming an errored target preserves the
-original process start and last error while clearing the prior finish. A
-previously completed target reopened by newly added cohort players begins a new
-process cycle and receives a new start time.
+Bulk preparation does not claim that every selected target has started. Just
+before one target's work begins, it moves from `queued` to `inProgress` and
+receives its process start. The process remains `inProgress` across `--limit`,
+Ctrl-C, and ordinary resume; the original start is preserved. A repeated
+terminal request failure sets the LTE process to `error`, records its finish
+and last error, and leaves all terminal probe rows intact. Explicitly resuming
+an errored target preserves the original process start and last error while
+clearing the prior finish.
 
 The process becomes `complete` only when every expected current cohort/target
 pair is `found`, `foundExcluded`, or `notFound`. No `pending`, `inProgress`, or
 `error` pair may remain. Completion records the process finish and clears the
 active error status while preserving the most recent process error as
-historical diagnostic context.
+historical diagnostic context. An already complete process is a strict no-op:
+revisiting it never changes its start or finish timestamp.
 
 At process completion:
 
@@ -908,12 +907,11 @@ registration `inProgress`, `error`, and `complete` states.
 ### Additive reopening
 
 When `sync-cohort` inserts one or more new pairs for a previously complete
-target, the same transaction reopens its process as `inProgress`, sets a new
-process start, clears the process finish, and preserves any historical process
-error. Process dates describe the current or most recent cohort-expansion
-cycle; per-pair rows preserve the
-durable history needed to avoid repeated probes, so no run-history table is
-required.
+target, the same transaction reopens its process as `inProgress`, preserves its
+original process start and any historical process error, and clears the prior
+finish while the additive work remains incomplete. Completion writes a new
+finish without changing the original start. Per-pair rows preserve the durable
+history needed to avoid repeated probes, so no run-history table is required.
 
 Existing enrichment state is left unchanged while the reopened result
 population is evaluated. The process-complete gate prevents the regular
@@ -992,8 +990,12 @@ Mocked tests must cover:
   `foundExcluded`;
 - migration `0009` preservation of LTE rows while retaining historical process
   errors across retry and completion;
+- migration `0010` preservation of LTE rows while adding the missing-archive
+  process `queued` state;
 - canonical foreign-key enforcement for both cumulative tables;
-- proof that `probe --all` never classifies null-method LTEs;
+- proof that `probe --all` classifies ended, artifact-free, fully untouched
+  null-method LTEs while excluding future, artifact-backed, and incompatible
+  LTEs;
 - dry-run behavior before and after target preparation;
 - complete player/LTE crossing regardless of all playermeta values;
 - proof that playermeta timestamps never change cohort or pair creation;

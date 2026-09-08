@@ -161,11 +161,15 @@ def build_parser() -> argparse.ArgumentParser:
 
     probe_parser = missing_subparsers.add_parser(
         "probe",
-        help="probe one or all classified missing-archive LTEs",
+        help="probe one LTE or all eligible ended missing-archive LTEs",
     )
     probe_scope = probe_parser.add_mutually_exclusive_group(required=True)
     probe_scope.add_argument("--lte-guid")
-    probe_scope.add_argument("--all", action="store_true")
+    probe_scope.add_argument(
+        "--all",
+        action="store_true",
+        help="include all eligible ended and previously classified LTEs",
+    )
     probe_parser.add_argument("--player-id")
     probe_parser.add_argument(
         "--limit",

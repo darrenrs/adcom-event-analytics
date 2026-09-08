@@ -256,6 +256,216 @@ class MissingArchiveTests(unittest.TestCase):
             )
             connection.close()
 
+    def test_probe_all_classifies_only_eligible_unstarted_targets(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            path = Path(temporary_directory) / "archive.sqlite"
+            initialize_database(path)
+            connection = connect_database(path)
+            unstarted_key = add_target(connection)
+            existing_key = add_target(connection, guid="EXISTING-LTE")
+            connection.execute(
+                """
+                UPDATE lte
+                SET ingestMethod='missingArchived',
+                    ingestProcessStatus='inProgress',
+                    ingestProcessDateStart=?
+                WHERE lteKey=?
+                """,
+                (format_timestamp(NOW), existing_key),
+            )
+            connection.executemany(
+                """
+                INSERT INTO lte (
+                    lteGuid, lteName, lteDateFrom, lteDateTo, ingestMethod,
+                    ingestFilePath, ingestFileSha256
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    (
+                        "FUTURE-LTE", "Future", "2026-08-31T00:00:00.000000Z",
+                        "2026-09-01T00:00:00.000000Z", None, None, None,
+                    ),
+                    (
+                        "ARTIFACT-LTE", "Artifact", "2024-02-01T00:00:00.000000Z",
+                        "2024-02-02T00:00:00.000000Z", None, "/tmp/artifact",
+                        "a" * 64,
+                    ),
+                    (
+                        "UNUSED-LTE", "Unused", "2024-03-01T00:00:00.000000Z",
+                        "2024-03-02T00:00:00.000000Z", "unused", None, None,
+                    ),
+                ),
+            )
+            connection.commit()
+            sync_cohort(
+                connection,
+                database_path=path,
+                top_centile=None,
+                player_id="PLAYER",
+                player_file=None,
+                reason=None,
+                dry_run=False,
+                clock=lambda: NOW,
+            )
+
+            client = httpx.AsyncClient(
+                transport=httpx.MockTransport(
+                    lambda request: httpx.Response(404, json=exact_not_found())
+                )
+            )
+            try:
+                result = asyncio.run(
+                    probe_missing_archive(
+                        connection,
+                        database_path=path,
+                        api_base_url=API_BASE_URL,
+                        api_token="token",
+                        policy=policy_for_test(),
+                        lte_guid=None,
+                        all_ltes=True,
+                        player_id=None,
+                        limit=None,
+                        dry_run=False,
+                        client=client,
+                        clock=lambda: NOW,
+                    )
+                )
+            finally:
+                asyncio.run(client.aclose())
+
+            self.assertEqual(result.targets_selected, 2)
+            self.assertEqual(result.intended_pairs, 2)
+            self.assertEqual(result.incomplete_at_start, 2)
+            self.assertEqual(result.terminal_completions, 2)
+            self.assertEqual(result.not_found, 2)
+            self.assertEqual(result.requests_attempted, 2)
+            self.assertEqual(result.ltes_completed, 2)
+            selected = connection.execute(
+                """
+                SELECT lteGuid, ingestMethod, ingestProcessStatus
+                FROM lte WHERE lteKey IN (?, ?) ORDER BY lteGuid
+                """,
+                (unstarted_key, existing_key),
+            ).fetchall()
+            self.assertEqual(
+                [tuple(row) for row in selected],
+                [
+                    ("EXISTING-LTE", "missingArchived", "complete"),
+                    (TARGET_GUID, "missingArchived", "complete"),
+                ],
+            )
+            excluded = connection.execute(
+                """
+                SELECT lteGuid, ingestMethod FROM lte
+                WHERE lteGuid IN ('FUTURE-LTE', 'ARTIFACT-LTE', 'UNUSED-LTE')
+                ORDER BY lteGuid
+                """
+            ).fetchall()
+            self.assertEqual(
+                [tuple(row) for row in excluded],
+                [
+                    ("ARTIFACT-LTE", None),
+                    ("FUTURE-LTE", None),
+                    ("UNUSED-LTE", "unused"),
+                ],
+            )
+            self.assertEqual(
+                connection.execute(
+                    """
+                    SELECT COUNT(*) FROM missing_archived_probe
+                    WHERE lteKey NOT IN (?, ?)
+                    """,
+                    (unstarted_key, existing_key),
+                ).fetchone()[0],
+                0,
+            )
+            connection.close()
+
+    def test_probe_all_queues_unreached_targets_and_preserves_completed_dates(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            path = Path(temporary_directory) / "archive.sqlite"
+            initialize_database(path)
+            connection = connect_database(path)
+            first_key = add_target(connection)
+            second_key = add_target(connection, guid="SECOND-LTE")
+            sync_cohort(
+                connection,
+                database_path=path,
+                top_centile=None,
+                player_id="PLAYER",
+                player_file=None,
+                reason=None,
+                dry_run=False,
+                clock=lambda: NOW,
+            )
+
+            requests = 0
+
+            def handler(request: httpx.Request) -> httpx.Response:
+                nonlocal requests
+                requests += 1
+                return httpx.Response(404, json=exact_not_found())
+
+            async def run(
+                *, lte_guid: str | None, all_ltes: bool, limit: int | None,
+                now: datetime,
+            ):
+                client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+                try:
+                    return await probe_missing_archive(
+                        connection,
+                        database_path=path,
+                        api_base_url=API_BASE_URL,
+                        api_token="token",
+                        policy=policy_for_test(),
+                        lte_guid=lte_guid,
+                        all_ltes=all_ltes,
+                        player_id=None,
+                        limit=limit,
+                        dry_run=False,
+                        client=client,
+                        clock=lambda: now,
+                    )
+                finally:
+                    await client.aclose()
+
+            result = asyncio.run(
+                run(lte_guid=None, all_ltes=True, limit=1, now=NOW)
+            )
+            self.assertTrue(result.limit_reached)
+            first = connection.execute(
+                "SELECT * FROM lte WHERE lteKey=?", (first_key,)
+            ).fetchone()
+            second = connection.execute(
+                "SELECT * FROM lte WHERE lteKey=?", (second_key,)
+            ).fetchone()
+            self.assertEqual(first["ingestProcessStatus"], "complete")
+            self.assertEqual(first["ingestProcessDateStart"], format_timestamp(NOW))
+            original_finish = first["ingestProcessDateFinish"]
+            self.assertEqual(second["ingestProcessStatus"], "queued")
+            self.assertIsNone(second["ingestProcessDateStart"])
+            self.assertIsNone(second["ingestProcessDateFinish"])
+            self.assertEqual(requests, 1)
+
+            rerun = asyncio.run(
+                run(
+                    lte_guid=TARGET_GUID,
+                    all_ltes=False,
+                    limit=None,
+                    now=LATER,
+                )
+            )
+            self.assertEqual(rerun.ltes_completed, 0)
+            self.assertEqual(requests, 1)
+            unchanged = connection.execute(
+                "SELECT * FROM lte WHERE lteKey=?", (first_key,)
+            ).fetchone()
+            self.assertEqual(unchanged["ingestProcessDateStart"], format_timestamp(NOW))
+            self.assertEqual(unchanged["ingestProcessDateFinish"], original_finish)
+            connection.close()
+
     def test_probe_found_and_not_found_complete_process_and_queue_enrichment(self) -> None:
         with tempfile.TemporaryDirectory() as temporary_directory:
             path = Path(temporary_directory) / "archive.sqlite"
@@ -663,8 +873,9 @@ class MissingArchiveTests(unittest.TestCase):
             ).fetchone()
             self.assertEqual(reopened["ingestProcessStatus"], "inProgress")
             self.assertEqual(
-                reopened["ingestProcessDateStart"], format_timestamp(LATER)
+                reopened["ingestProcessDateStart"], format_timestamp(NOW)
             )
+            self.assertIsNone(reopened["ingestProcessDateFinish"])
             self.assertEqual(reopened["ingestEnrichmentStatus"], "complete")
 
             asyncio.run(run("SECOND", LATER))
@@ -672,6 +883,12 @@ class MissingArchiveTests(unittest.TestCase):
                 "SELECT * FROM lte WHERE lteKey=?", (lte_key,)
             ).fetchone()
             self.assertEqual(completed["ingestProcessStatus"], "complete")
+            self.assertEqual(
+                completed["ingestProcessDateStart"], format_timestamp(NOW)
+            )
+            self.assertEqual(
+                completed["ingestProcessDateFinish"], format_timestamp(LATER)
+            )
             self.assertEqual(completed["ingestEnrichmentStatus"], "complete")
             self.assertEqual(
                 completed["ingestEnrichmentDateStart"], enrichment_start

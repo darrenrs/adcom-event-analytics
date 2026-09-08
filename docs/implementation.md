@@ -147,6 +147,13 @@ Migration `0009` aligns process error history with enrichment error history.
 It permits `ingestProcessLastError` to remain populated during retry and after
 successful completion while preserving every existing LTE row.
 
+Migration `0010` gives missing-archive processing the same queued/start/finish
+timing as registration enrichment. Bulk preparation can queue many ended LTEs
+without claiming they all started, and only an actively processed LTE can
+receive or update its process completion timestamp. Once populated, a process
+start is permanent; additive work reopens a completed process while preserving
+that original start and replaces only its finish when the new work completes.
+
 ## Permanent and operational databases
 
 The permanent canonical database contains the archival facts in `lte` and

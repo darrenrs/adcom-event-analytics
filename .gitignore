@@ -11,3 +11,4 @@ __pycache__/
 deploy/systemd/*.env
 !deploy/systemd/*.env.example
 *.lock
+tools/adcom_revrush_events.json

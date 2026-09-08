@@ -282,10 +282,8 @@ def sync_cohort(
                 """
             ).fetchall()
             for row in reopened:
-                _reopen_process(connection, row["lteKey"], added_at)
+                _reopen_completed_process(connection, row["lteKey"])
             targets_reopened = len(reopened)
-            for row in reopened:
-                _complete_process_if_ready(connection, row["lteKey"], added_at)
             connection.execute("DROP TABLE temp.new_missing_archived_player")
             connection.commit()
         except Exception:
@@ -327,7 +325,7 @@ async def probe_missing_archive(
     sleeper: AsyncSleep = asyncio.sleep,
     log: LogCallback | None = None,
 ) -> ProbeSummary:
-    """Prepare and process one target or all classified missing targets."""
+    """Prepare and process one target or every eligible ended target."""
 
     policy.validate()
     if bool(lte_guid) == all_ltes:
@@ -518,6 +516,16 @@ async def _process_target(
     after_player_id: str | None = None
     limit_reached = False
     next_progress = PROGRESS_BATCH_SIZE
+    if not dry_run:
+        process_status = connection.execute(
+            "SELECT ingestProcessStatus FROM lte WHERE lteKey=?",
+            (target.lte_key,),
+        ).fetchone()[0]
+        if process_status == "complete":
+            return ProbeSummary(
+                False, target.lte_guid, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, False,
+            )
+        _enter_process_in_progress(connection, target.lte_key, clock())
     while limit is None or completed < limit:
         wave_size = min(policy.concurrency, next_progress - completed)
         if limit is not None:
@@ -932,8 +940,8 @@ def _prepare_target(
                 """
                 UPDATE lte
                 SET ingestMethod='missingArchived',
-                    ingestProcessStatus='inProgress',
-                    ingestProcessDateStart=?, ingestProcessDateFinish=NULL,
+                    ingestProcessStatus='queued',
+                    ingestProcessDateStart=NULL, ingestProcessDateFinish=NULL,
                     ingestProcessLastError=NULL,
                     ingestEnrichmentStatus=NULL,
                     ingestEnrichmentDateStart=NULL,
@@ -941,7 +949,7 @@ def _prepare_target(
                     ingestEnrichmentLastError=NULL
                 WHERE lteKey=? AND ingestMethod IS NULL
                 """,
-                (prepared_at, target.lte_key),
+                (target.lte_key,),
             )
         elif current["ingestMethod"] != "missingArchived":
             raise MissingArchiveCommandError(
@@ -965,9 +973,10 @@ def _prepare_target(
             "SELECT ingestProcessStatus FROM lte WHERE lteKey=?",
             (target.lte_key,),
         ).fetchone()[0]
-        if state is None or state == "error" or (state == "complete" and pairs_added):
-            _reopen_process(connection, target.lte_key, prepared_at)
-        _complete_process_if_ready(connection, target.lte_key, prepared_at)
+        if state is None:
+            _queue_process(connection, target.lte_key)
+        elif state == "complete" and pairs_added:
+            _reopen_completed_process(connection, target.lte_key)
         connection.commit()
     except Exception:
         connection.rollback()
@@ -1012,24 +1021,68 @@ def _reconcile_existing_players(
     )
 
 
-def _reopen_process(
+def _queue_process(
     connection: sqlite3.Connection,
     lte_key: int,
-    started_at: str,
 ) -> None:
     connection.execute(
         """
         UPDATE lte
-        SET ingestProcessStatus='inProgress',
-            ingestProcessDateStart=CASE
-                WHEN ingestProcessStatus='complete' THEN ?
-                ELSE coalesce(ingestProcessDateStart, ?)
-            END,
+        SET ingestProcessStatus='queued',
+            ingestProcessDateStart=NULL,
             ingestProcessDateFinish=NULL
         WHERE lteKey=? AND ingestMethod='missingArchived'
         """,
-        (started_at, started_at, lte_key),
+        (lte_key,),
     )
+
+
+def _reopen_completed_process(
+    connection: sqlite3.Connection,
+    lte_key: int,
+) -> None:
+    cursor = connection.execute(
+        """
+        UPDATE lte
+        SET ingestProcessStatus='inProgress',
+            ingestProcessDateFinish=NULL
+        WHERE lteKey=? AND ingestMethod='missingArchived'
+          AND ingestProcessStatus='complete'
+        """,
+        (lte_key,),
+    )
+    if cursor.rowcount != 1:
+        raise MissingArchiveCommandError(
+            "could not reopen completed LTE missing-archive process state"
+        )
+
+
+def _enter_process_in_progress(
+    connection: sqlite3.Connection,
+    lte_key: int,
+    started_at: datetime,
+) -> None:
+    connection.execute("BEGIN IMMEDIATE")
+    try:
+        cursor = connection.execute(
+            """
+            UPDATE lte
+            SET ingestProcessStatus='inProgress',
+                ingestProcessDateStart=coalesce(ingestProcessDateStart, ?),
+                ingestProcessDateFinish=NULL
+            WHERE lteKey=? AND ingestMethod='missingArchived'
+              AND ingestProcessStatus IN ('queued', 'inProgress', 'error')
+            """,
+            (format_timestamp(started_at), lte_key),
+        )
+        if cursor.rowcount != 1:
+            raise MissingArchiveCommandError(
+                "could not enter LTE missing-archive process in-progress state"
+            )
+        connection.commit()
+    except Exception:
+        connection.rollback()
+        raise
 
 
 def _complete_process_if_ready(
@@ -1050,15 +1103,21 @@ def _complete_process_if_ready(
         "SELECT ingestProcessStatus, ingestEnrichmentStatus FROM lte WHERE lteKey=?",
         (lte_key,),
     ).fetchone()
-    was_complete = state["ingestProcessStatus"] == "complete"
-    connection.execute(
+    if state["ingestProcessStatus"] == "complete":
+        return False
+    cursor = connection.execute(
         """
         UPDATE lte
         SET ingestProcessStatus='complete', ingestProcessDateFinish=?
         WHERE lteKey=? AND ingestMethod='missingArchived'
+          AND ingestProcessStatus='inProgress'
         """,
         (completed_at, lte_key),
     )
+    if cursor.rowcount != 1:
+        raise MissingArchiveCommandError(
+            "could not complete LTE missing-archive process state"
+        )
     pending_registration = connection.execute(
         """
         SELECT COUNT(*) FROM lte_player
@@ -1090,7 +1149,7 @@ def _complete_process_if_ready(
             """,
             (completed_at, completed_at, lte_key),
         )
-    return not was_complete
+    return True
 
 
 def _select_probe_targets(
@@ -1100,6 +1159,7 @@ def _select_probe_targets(
     all_ltes: bool,
     now: datetime,
 ) -> tuple[ProbeTarget, ...]:
+    aware_now = now if now.tzinfo is not None else now.replace(tzinfo=timezone.utc)
     if lte_guid is not None:
         rows = connection.execute(
             "SELECT * FROM lte WHERE lteGuid=?", (lte_guid,)
@@ -1109,14 +1169,27 @@ def _select_probe_targets(
     elif all_ltes:
         rows = connection.execute(
             """
-            SELECT * FROM lte WHERE ingestMethod='missingArchived'
+            SELECT * FROM lte
+            WHERE ingestMethod='missingArchived'
+               OR (
+                    ingestMethod IS NULL
+                    AND ingestFilePath IS NULL
+                    AND ingestFileSha256 IS NULL
+                    AND ingestProcessStatus IS NULL
+                    AND ingestProcessDateStart IS NULL
+                    AND ingestProcessDateFinish IS NULL
+                    AND ingestProcessLastError IS NULL
+                    AND ingestEnrichmentStatus IS NULL
+                    AND ingestEnrichmentDateStart IS NULL
+                    AND ingestEnrichmentDateFinish IS NULL
+                    AND ingestEnrichmentLastError IS NULL
+               )
             ORDER BY lteDateFrom, lteKey
             """
         ).fetchall()
     else:
         raise ValueError("one target scope is required")
     result: list[ProbeTarget] = []
-    aware_now = now if now.tzinfo is not None else now.replace(tzinfo=timezone.utc)
     for row in rows:
         if row["ingestMethod"] not in (None, "missingArchived"):
             raise MissingArchiveCommandError(
@@ -1143,6 +1216,8 @@ def _select_probe_targets(
                 f"LTE {row['lteGuid']} has lifecycle state without an ingest method"
             )
         if parse_timestamp(row["lteDateTo"]) > aware_now.astimezone(timezone.utc):
+            if all_ltes:
+                continue
             raise MissingArchiveCommandError(f"LTE has not ended: {row['lteGuid']}")
         result.append(
             ProbeTarget(

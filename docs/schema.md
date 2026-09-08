@@ -137,7 +137,9 @@ CREATE TABLE lte (
     ingestProcessStatus TEXT
         CHECK (
             ingestProcessStatus IS NULL OR
-            ingestProcessStatus IN ('inProgress', 'error', 'complete')
+            ingestProcessStatus IN (
+                'queued', 'inProgress', 'error', 'complete'
+            )
         ),
     ingestProcessDateStart TEXT,
     ingestProcessDateFinish TEXT,
@@ -175,6 +177,12 @@ CREATE TABLE lte (
             AND ingestProcessDateStart IS NULL
             AND ingestProcessDateFinish IS NULL
             AND ingestProcessLastError IS NULL
+        )
+        OR
+        (
+            ingestProcessStatus = 'queued'
+            AND ingestProcessDateStart IS NULL
+            AND ingestProcessDateFinish IS NULL
         )
         OR
         (
@@ -241,6 +249,11 @@ CREATE TABLE lte (
         )
     ),
 
+    CHECK (
+        ingestProcessStatus != 'queued'
+        OR ingestMethod = 'missingArchived'
+    ),
+
     -- unused is a terminal classification with no ingestion work or artifact.
     CHECK (
         ingestMethod != 'unused'
@@ -294,7 +307,7 @@ CREATE TABLE lte (
 | `ingestFilePath` | Absolute path of the selected imported or captured artifact |
 | `ingestFileSha256` | Lowercase SHA-256 of the exact artifact processed |
 | `ingestProcessStatus` | State of the method-specific capture/import or missing-player probe phase |
-| `ingestProcessDateStart` | Start of the current logical process cycle; preserved across interruption and error resume, but reset when completed work is reopened for a later additive cycle |
+| `ingestProcessDateStart` | First-ever process start for the LTE; populated only when that LTE actually begins work and never changed across interruption, error resume, or later additive work |
 | `ingestProcessDateFinish` | When the current process run ended as `complete` or `error` |
 | `ingestProcessLastError` | Most recent terminal process error; preserved as history after retry/success |
 | `ingestEnrichmentStatus` | State of the method-specific per-player request phase |
@@ -305,7 +318,7 @@ CREATE TABLE lte (
 Status rules:
 
 - `NULL`: not started or not applicable.
-- `queued`: selected for enrichment but no request attempted; timestamps remain null.
+- `queued`: selected for missing-archive processing or enrichment but no request attempted in that cycle; timestamps remain null.
 - `inProgress`: original start populated, finish null; historical enrichment error may remain populated.
 - `complete` or `error`: start and finish populated.
 - Transient retries inside one run do not reset the phase start.
@@ -489,7 +502,7 @@ The timestamps deliberately describe different clocks and historical layers.
 |---|---|---|
 | `lteDateFrom` | Schedule API | Scheduled LTE start |
 | `lteDateTo` | Schedule API | Scheduled LTE end |
-| `ingestProcessDateStart` | Local system | Start of the current logical process cycle |
+| `ingestProcessDateStart` | Local system | First-ever process start for the LTE |
 | `ingestProcessDateFinish` | Local system | Terminal finish of current fast-process run |
 | `ingestEnrichmentDateStart` | Local system | First-ever registration request attempt for the LTE |
 | `ingestEnrichmentDateFinish` | Local system | Terminal finish of current enrichment run |
@@ -746,7 +759,10 @@ Reprocessing the same SHA-256 should be a no-op. A changed artifact must be full
 
 For `missingArchived`, the corresponding process is the complete cumulative
 candidate/target probe population rather than a fast full-board import. It uses
-the same process statuses and timestamps, becomes complete only when every
+an enrichment-equivalent lifecycle: bulk target preparation leaves each new
+target `queued` with null dates, the target becomes `inProgress` and receives
+its start immediately before its own work begins, and only that in-progress
+target can receive a completion timestamp. It becomes complete only when every
 probe is `found`, `foundExcluded`, or `notFound`, and retains no artifact path
 or hash.
 

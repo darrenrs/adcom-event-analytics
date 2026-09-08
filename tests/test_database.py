@@ -26,10 +26,12 @@ class DatabaseTests(unittest.TestCase):
             checked = check_database(path, verify_artifacts=False)
 
             self.assertTrue(first.created)
-            self.assertEqual(first.applied_versions, (1, 2, 3, 4, 5, 6, 7, 8, 9))
+            self.assertEqual(
+                first.applied_versions, (1, 2, 3, 4, 5, 6, 7, 8, 9, 10)
+            )
             self.assertFalse(second.created)
             self.assertEqual(second.applied_versions, ())
-            self.assertEqual(checked.migration_version, 9)
+            self.assertEqual(checked.migration_version, 10)
 
             connection = connect_database(path)
             try:
@@ -76,7 +78,7 @@ class DatabaseTests(unittest.TestCase):
             connection.execute(
                 """
                 INSERT INTO schema_migration (version, name, sha256, appliedAt)
-                VALUES (10, 'future.sql', ?, '2026-01-01T00:00:00.000000Z')
+                VALUES (11, 'future.sql', ?, '2026-01-01T00:00:00.000000Z')
                 """,
                 ("0" * 64,),
             )
@@ -120,7 +122,9 @@ class DatabaseTests(unittest.TestCase):
                 connection.close()
 
             result = initialize_database(path)
-            self.assertEqual(result.applied_versions, (2, 3, 4, 5, 6, 7, 8, 9))
+            self.assertEqual(
+                result.applied_versions, (2, 3, 4, 5, 6, 7, 8, 9, 10)
+            )
 
             connection = connect_database(path)
             try:
@@ -216,7 +220,9 @@ class DatabaseTests(unittest.TestCase):
                 connection.close()
 
             result = initialize_database(path)
-            self.assertEqual(result.applied_versions, (3, 4, 5, 6, 7, 8, 9))
+            self.assertEqual(
+                result.applied_versions, (3, 4, 5, 6, 7, 8, 9, 10)
+            )
 
             connection = connect_database(path)
             try:
@@ -290,7 +296,9 @@ class DatabaseTests(unittest.TestCase):
                 result = initialize_database(path)
 
             self.assertTrue(observed_migration_3)
-            self.assertEqual(result.applied_versions, (3, 4, 5, 6, 7, 8, 9))
+            self.assertEqual(
+                result.applied_versions, (3, 4, 5, 6, 7, 8, 9, 10)
+            )
             connection = connect_database(path)
             try:
                 trigger = connection.execute(
@@ -329,7 +337,7 @@ class DatabaseTests(unittest.TestCase):
                 connection.close()
 
             result = initialize_database(path)
-            self.assertEqual(result.applied_versions, (4, 5, 6, 7, 8, 9))
+            self.assertEqual(result.applied_versions, (4, 5, 6, 7, 8, 9, 10))
 
             connection = connect_database(path)
             try:
@@ -392,7 +400,7 @@ class DatabaseTests(unittest.TestCase):
                 connection.close()
 
             result = initialize_database(path)
-            self.assertEqual(result.applied_versions, (5, 6, 7, 8, 9))
+            self.assertEqual(result.applied_versions, (5, 6, 7, 8, 9, 10))
 
             connection = connect_database(path)
             try:
@@ -471,7 +479,7 @@ class DatabaseTests(unittest.TestCase):
                 initialize_database(path)
 
             result = initialize_database(path)
-            self.assertEqual(result.applied_versions, (6, 7, 8, 9))
+            self.assertEqual(result.applied_versions, (6, 7, 8, 9, 10))
 
             connection = connect_database(path)
             try:
@@ -670,7 +678,7 @@ class DatabaseTests(unittest.TestCase):
             connection.close()
 
             result = initialize_database(path)
-            self.assertEqual(result.applied_versions, (7, 8, 9))
+            self.assertEqual(result.applied_versions, (7, 8, 9, 10))
             connection = connect_database(path)
             try:
                 self.assertEqual(
@@ -774,7 +782,7 @@ class DatabaseTests(unittest.TestCase):
             connection.close()
 
             result = initialize_database(path)
-            self.assertEqual(result.applied_versions, (8, 9))
+            self.assertEqual(result.applied_versions, (8, 9, 10))
             connection = connect_database(path)
             try:
                 probe = connection.execute(
@@ -820,6 +828,92 @@ class DatabaseTests(unittest.TestCase):
                     (lte_key,),
                 )
                 connection.commit()
+            finally:
+                connection.close()
+
+    def test_missing_archive_process_queue_migration_preserves_lte_state(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            path = Path(temporary_directory) / "archive.sqlite"
+            available_migrations = migrations()
+            with patch(
+                "adcom_archive.database.migrations",
+                return_value=available_migrations[:9],
+            ):
+                initialize_database(path)
+            connection = connect_database(path)
+            connection.execute(
+                """
+                INSERT INTO lte (
+                    lteGuid, lteName, lteDateFrom, lteDateTo,
+                    ingestMethod, ingestProcessStatus,
+                    ingestProcessDateStart, ingestProcessDateFinish,
+                    ingestProcessLastError
+                ) VALUES (
+                    'MISSING', 'missing', '2024-01-01', '2024-01-02',
+                    'missingArchived', 'complete', '2024-01-02',
+                    '2024-01-03', 'historical error'
+                )
+                """
+            )
+            missing_key = connection.execute(
+                "SELECT lteKey FROM lte WHERE lteGuid='MISSING'"
+            ).fetchone()[0]
+            connection.execute(
+                """
+                INSERT INTO lte (
+                    lteGuid, lteName, lteDateFrom, lteDateTo,
+                    ingestMethod, ingestFilePath, ingestFileSha256,
+                    ingestProcessStatus, ingestProcessDateStart,
+                    ingestProcessDateFinish
+                ) VALUES (
+                    'API', 'api', '2024-02-01', '2024-02-02', 'apiLive',
+                    '/tmp/api', ?, 'complete', '2024-02-02', '2024-02-03'
+                )
+                """,
+                ("a" * 64,),
+            )
+            api_key = connection.execute(
+                "SELECT lteKey FROM lte WHERE lteGuid='API'"
+            ).fetchone()[0]
+            connection.commit()
+            connection.close()
+
+            result = initialize_database(path)
+            self.assertEqual(result.applied_versions, (10,))
+            connection = connect_database(path)
+            try:
+                connection.execute(
+                    """
+                    UPDATE lte
+                    SET ingestProcessStatus='queued',
+                        ingestProcessDateStart=NULL,
+                        ingestProcessDateFinish=NULL
+                    WHERE lteKey=?
+                    """,
+                    (missing_key,),
+                )
+                queued = connection.execute(
+                    "SELECT * FROM lte WHERE lteKey=?", (missing_key,)
+                ).fetchone()
+                self.assertEqual(queued["ingestProcessStatus"], "queued")
+                self.assertIsNone(queued["ingestProcessDateStart"])
+                self.assertIsNone(queued["ingestProcessDateFinish"])
+                self.assertEqual(
+                    queued["ingestProcessLastError"], "historical error"
+                )
+                with self.assertRaises(sqlite3.IntegrityError):
+                    connection.execute(
+                        """
+                        UPDATE lte
+                        SET ingestProcessStatus='queued',
+                            ingestProcessDateStart=NULL,
+                            ingestProcessDateFinish=NULL
+                        WHERE lteKey=?
+                        """,
+                        (api_key,),
+                    )
             finally:
                 connection.close()
 

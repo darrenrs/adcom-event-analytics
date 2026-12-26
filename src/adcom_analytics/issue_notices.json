@@ -1,0 +1,30 @@
+{
+  "7": {
+    "text": "Only Android players could participate in this event, so player numbers are incomplete."
+  },
+  "63": {
+    "text": "A glitch allowed unlimited 30-minute time warps during this event, so some trophy counts are inflated."
+  },
+  "64": {
+    "text": "A glitch allowed unlimited 30-minute time warps during this event, so some trophy counts are inflated."
+  },
+  "114": {
+    "text": "A mission broke for players who had updated the game, keeping them one mission behind for the whole event. Their ranks and trophies are lower than they should be."
+  },
+  "115": {
+    "text": "The leaderboard server was having issues throughout the event. Scores are lower than usual, and shortboards are not shown because they were unreliable.",
+    "hideShortboards": true
+  },
+  "203": {
+    "text": "A bug gave some players extra production time during this event, so some trophy counts are inflated."
+  },
+  "204": {
+    "text": "A bug gave some players extra production time during this event, so some trophy counts are inflated."
+  },
+  "272": {
+    "text": "A code could be redeemed for unlimited 4-hour time warps during part of this event, so some trophy counts may be inflated."
+  },
+  "437": {
+    "text": "A bug allowed some players to double the effect of their propaganda boost, so trophy counts may be inflated."
+  }
+}

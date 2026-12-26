@@ -108,6 +108,11 @@ class Config:
     def assets_url(self) -> str:
         return self.values.get("ADCOM_ASSETS_URL") or "http://localhost:3002"
 
+    def site_data_directory(self) -> Path:
+        return _absolute_path(
+            self._required("ADCOM_SITE_DATA_DIRECTORY"), "ADCOM_SITE_DATA_DIRECTORY"
+        )
+
     def anchor_player_ids(self) -> tuple[str, ...]:
         raw = self._required("ADCOM_ANCHOR_PLAYER_IDS")
         values = tuple(part.strip() for part in raw.split(","))
@@ -141,12 +146,16 @@ def load_config(
     *,
     project_root: Path | None = None,
     environ: Mapping[str, str] | None = None,
+    require_file: bool = True,
 ) -> Config:
     root = (project_root or Path.cwd()).absolute()
     env_path = root / ".env"
-    if not env_path.is_file():
+    if env_path.is_file():
+        file_values = parse_env_file(env_path)
+    elif require_file:
         raise ConfigError(f"configuration file does not exist: {env_path}")
-    file_values = parse_env_file(env_path)
+    else:
+        file_values = {}
     process_values = os.environ if environ is None else environ
     merged = dict(file_values)
     for key, value in process_values.items():

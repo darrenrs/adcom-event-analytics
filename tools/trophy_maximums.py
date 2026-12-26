@@ -1437,7 +1437,10 @@ def load_revrush_snapshots(
                             f"unsupported RevRush condition in {raw_event.get('id')}: "
                             f"{condition!r}"
                         )
-                    minimum_rank = max(minimum_rank, int(condition["Threshold"]))
+                    # A condition without a threshold applies from rank 1.
+                    minimum_rank = max(
+                        minimum_rank, int(condition.get("Threshold", 1))
+                    )
                 modifications.append(
                     RushModification(
                         modification_type=str(selected.get("ModificationType", "")),

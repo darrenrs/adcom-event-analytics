@@ -64,8 +64,29 @@ const yourHistory = (player, showPage) => [
   ...history(player),
 ];
 
+// The ID stays in this browser, so that it does not have to be entered again
+const SAVED_ID = 'adcom-event-analytics:playfab-id';
+
+function savedId() {
+  try {
+    return localStorage.getItem(SAVED_ID) ?? '';
+  } catch {
+    return ''; // The browser does not allow saving
+  }
+}
+
+function saveId(id) {
+  try {
+    if (id) localStorage.setItem(SAVED_ID, id);
+    else localStorage.removeItem(SAVED_ID);
+  } catch {
+    // It works without, but has to be entered every time
+  }
+}
+
 function lookupForm(showPage) {
   const input = h('input', {
+    value: savedId(),
     placeholder: 'e.g. 1A2B3C4D5E6F7890',
     size: 24,
     maxlength: 40,
@@ -73,7 +94,10 @@ function lookupForm(showPage) {
     autocapitalize: 'characters',
     spellcheck: 'false',
     'aria-describedby': 'lookup-error',
-    oninput: () => error.replaceChildren(),
+    oninput() {
+      error.replaceChildren();
+      if (!input.value.trim()) saveId('');
+    },
   });
   const error = h('span', { id: 'lookup-error', class: 'err', 'aria-live': 'polite' });
   const button = h('button', { class: 'b' }, 'Open');
@@ -91,6 +115,7 @@ function lookupForm(showPage) {
         button.disabled = true;
         try {
           const player = await findPlayer(input.value);
+          saveId(input.value.trim().toUpperCase());
           setYourself(player);
           // The address only ever has the player's number, never the ID
           const address = player.link ? `#history/${player.link}` : '#history';

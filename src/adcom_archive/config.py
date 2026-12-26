@@ -118,12 +118,12 @@ class Config:
         values = tuple(part.strip() for part in raw.split(","))
         if any(not value for value in values):
             raise ConfigError("ADCOM_ANCHOR_PLAYER_IDS contains an empty entry")
-        for value in values:
+        for number, value in enumerate(values, 1):
             if value.startswith("REPLACE_WITH_"):
                 raise ConfigError("ADCOM_ANCHOR_PLAYER_IDS contains a placeholder")
             if not _ID_PATTERN.fullmatch(value):
                 raise ConfigError(
-                    f"ADCOM_ANCHOR_PLAYER_IDS contains an invalid player ID: {value!r}"
+                    f"ADCOM_ANCHOR_PLAYER_IDS: entry {number} is not a valid player ID"
                 )
         if len(set(values)) != len(values):
             raise ConfigError("ADCOM_ANCHOR_PLAYER_IDS contains a duplicate entry")

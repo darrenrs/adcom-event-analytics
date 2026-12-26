@@ -82,3 +82,26 @@ def quarter_of(moment: datetime) -> int:
 
 def quarter_name(quarter: int) -> str:
     return f"{2022 + quarter // 4} Q{quarter % 4 + 1}"
+
+
+_ADJECTIVES = (
+    "Supreme Super Glorious Marvelous Brilliant Great Prosperous Red Pink Crimson "
+    "Scarlet Patriotic True Model Communistic Iron"
+).split()
+_NOUNS = (
+    "Chicken Captain Communist Comrade Leader Guardian Guard Worker Pioneer Soldier "
+    "Proletariat Revolutionist Socialist"
+).split()
+_NUMERALS = "IVXLCDM"
+
+
+def player_name(number: int) -> str:
+    """The game makes every name from the player's number, so many players share one."""
+
+    return " ".join(
+        (
+            _ADJECTIVES[number % 16],
+            _NOUNS[(number * 2 + 7) % 13],
+            _NUMERALS[(number * 3 + 4) % 7],
+        )
+    )

@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any
 
 from adcom_analytics.archive import load_events
+from adcom_analytics.rules import player_name
 from adcom_analytics.site_data import SiteData
 from adcom_archive.asset_server import AssetServer, AssetServerError, AssetStatus
 from adcom_archive.capture import emit_log
@@ -46,6 +47,8 @@ from adcom_archive.shortboards import (
 from adcom_archive.timestamps import format_timestamp, parse_timestamp, utc_now
 
 
+# Error messages of the archiver name the player they are about. GUIDs are lowercase
+_PLAYFAB_ID = re.compile(r"(?<=playerId=)\w+|(?<![\w-])[0-9A-F]{12,16}(?![\w-])")
 _CAPTURE_NAME = re.compile(r"(?P<guid>[^_]+)_(?P<time>\d{8}T\d{6}Z)\.json\.gz")
 
 LOOK_EVERY_SECONDS = 60
@@ -188,16 +191,20 @@ class ImportService:
     def _check_capture_players(self, lte_key: int) -> None:
         """Results can only be captured as a player who took part, so watch the list."""
 
-        for number, player_id in enumerate(self.capture_player_ids, 1):
-            took_part = self.connection.execute(
-                "SELECT 1 FROM lte_player WHERE lteKey = ? AND playerId = ?",
+        for place, player_id in enumerate(self.capture_player_ids, 1):
+            took_part, number = self.connection.execute(
+                """
+                SELECT max(lteKey = ?), max(playermetaSequence)
+                FROM lte_player WHERE playerId = ?
+                """,
                 (lte_key, player_id.upper().lstrip("0")),
             ).fetchone()
             if not took_part:
+                name = player_name(number) if number else "no known name"
                 self._log(
                     "capture_player_absent",
-                    f"player {number} of {len(self.capture_player_ids)} on the capture "
-                    f"list did not take part in event {lte_key}",
+                    f"player {place} of {len(self.capture_player_ids)} on the capture "
+                    f"list ({name}) did not take part in event {lte_key}",
                 )
 
     def _update_maximums(self) -> None:
@@ -294,7 +301,13 @@ class ImportService:
                 )
 
     def _log(self, event: str, message: str, *, error: bool = False) -> None:
-        emit_log(event, message, error=error)
+        log(event, message, error)
+
+
+def log(event: str, message: str, error: bool = False) -> None:
+    """Write to the service's log, without any PlayFab ID."""
+
+    emit_log(event, _PLAYFAB_ID.sub("(hidden)", message), error=error)
 
 
 def run_import_service(config: Config) -> None:
@@ -316,8 +329,9 @@ def run_import_service(config: Config) -> None:
         transient_retry_delay_seconds=config.enrichment_transient_retry_delay_seconds(),
     )
 
-    # Stopping works like Ctrl+C, wherever the service is at that moment
-    signal.signal(signal.SIGTERM, signal.default_int_handler)
+    # Docker's stop signal works like Ctrl+C, which saves the details fetched so far
+    signal.signal(signal.SIGINT, signal.default_int_handler)
+    signal.signal(signal.SIGTERM, lambda *_: signal.raise_signal(signal.SIGINT))
     os.nice(10)  # Visitors come first
 
     # This connection stays open, so that the website can always read the archive
@@ -345,7 +359,7 @@ def run_import_service(config: Config) -> None:
                 all_ltes=False,
                 limit=None,
                 dry_run=False,
-                log=lambda event, message, error: emit_log(event, message, error=error),
+                log=log,
             )
         )
 
@@ -367,7 +381,7 @@ def run_import_service(config: Config) -> None:
                 fetch_details=fetch_details,
                 capture_player_ids=config.anchor_player_ids(),
             )
-            emit_log("import_service_started", f"watching {capture_directory}", error=False)
+            log("import_service_started", f"watching {capture_directory}")
             while True:
                 try:
                     more = service.run_once()
@@ -375,12 +389,12 @@ def run_import_service(config: Config) -> None:
                     # Leave the event as it is and try again
                     if connection.in_transaction:
                         connection.rollback()
-                    emit_log("import_service_error", f"{type(exc).__name__}: {exc}")
+                    log("import_service_error", f"{type(exc).__name__}: {exc}", error=True)
                     more = False
                 if not more:
                     time.sleep(LOOK_EVERY_SECONDS)
     except KeyboardInterrupt:
-        emit_log("import_service_stopped", "will continue where it left off", error=False)
+        log("import_service_stopped", "will continue where it left off")
     finally:
         connection.close()
 

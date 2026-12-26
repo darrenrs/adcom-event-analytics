@@ -331,7 +331,8 @@ function bestResults(spentOver100) {
       const unplayed = { unplayed: true, score: 0, count: 0 };
       if (!types.has(event.type)) types.set(event.type, { ...unplayed, type: event.type });
       // Shows the newest event of that name
-      if (events.get(event.name)?.unplayed ?? true) {
+      const known = events.get(event.name);
+      if (!known || known.unplayed) {
         events.set(event.name, { ...unplayed, event });
       }
     }

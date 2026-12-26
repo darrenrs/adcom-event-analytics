@@ -1,0 +1,53 @@
+# The folders are mounted under the same paths as on the server, so .env fits both
+x-container: &container
+  build: .
+  image: adcom-event-analytics
+  user: "${ADCOM_CONTAINER_USER:-1000:1000}"
+  networks:
+    - adcom-sites
+  read_only: true
+  tmpfs:
+    - /tmp:size=16m
+  cap_drop:
+    - ALL
+  security_opt:
+    - no-new-privileges
+  restart: unless-stopped
+
+services:
+  # Only reads, and gets no access to the game
+  website:
+    <<: *container
+    command: adcom-analytics serve --host 0.0.0.0
+    ports:
+      - "127.0.0.1:${PORT:-3000}:3000"
+    environment:
+      ADCOM_DATABASE_PATH: ${ADCOM_DATABASE_PATH}
+      ADCOM_SITE_DATA_DIRECTORY: ${ADCOM_SITE_DATA_DIRECTORY}
+    volumes:
+      - ${ADCOM_DATABASE_DIRECTORY}:${ADCOM_DATABASE_DIRECTORY}:ro
+      - ${ADCOM_SITE_DATA_DIRECTORY}:${ADCOM_SITE_DATA_DIRECTORY}:ro
+    mem_limit: 512m
+
+  import-service:
+    <<: *container
+    command: adcom-analytics import-service
+    env_file:
+      - .env
+    environment:
+      # Large sorts go to the disk instead of memory
+      SQLITE_TMPDIR: ${ADCOM_SITE_DATA_DIRECTORY}
+    volumes:
+      - ${ADCOM_DATABASE_DIRECTORY}:${ADCOM_DATABASE_DIRECTORY}
+      - ${ADCOM_SITE_DATA_DIRECTORY}:${ADCOM_SITE_DATA_DIRECTORY}
+      - ${ADCOM_RAW_CAPTURE_DIRECTORY}:${ADCOM_RAW_CAPTURE_DIRECTORY}:ro
+    # Visitors come first
+    cpu_shares: 256
+    mem_limit: 1g
+    # Enough to save the details that were just fetched
+    stop_grace_period: 1m
+
+networks:
+  adcom-sites:
+    name: adcom-sites
+    external: true

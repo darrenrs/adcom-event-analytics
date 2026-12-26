@@ -84,7 +84,9 @@ def _serve(args: argparse.Namespace, config: Config) -> int:
 
     app = create_app(config.database_path(), config.site_data_directory())
     # Visitors' requests are not logged
-    uvicorn.run(app, host=args.host, port=args.port, access_log=False)
+    uvicorn.run(
+        app, host=args.host, port=args.port, access_log=False, proxy_headers=False
+    )
     return 0
 
 

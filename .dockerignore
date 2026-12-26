@@ -1,0 +1,9 @@
+# Only what the image needs, so that no setting, token or data file can end up in it
+*
+!pyproject.toml
+!README.md
+!LICENSE
+!src
+**/__pycache__
+**/*.egg-info
+**/.DS_Store

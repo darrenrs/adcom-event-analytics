@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import sqlite3
 import stat
 from collections import Counter
@@ -33,6 +34,11 @@ JSON_METHOD_ON_TIME = "apiJsonIngest"
 JSON_METHODS = {JSON_METHOD_DELAYED, JSON_METHOD_ON_TIME}
 STAGING_BATCH_SIZE = 1_000
 MAX_DATABASE_ERROR_LENGTH = 1_000
+# The smallest real leaderboard so far has several thousand players. The separate
+# leaderboard for cheaters is far smaller, and must never be imported by mistake.
+DEFAULT_MINIMUM_PLAYERS = 1_000
+# Captures are saved as {lteGuid}_{time of the response}.json.gz
+_CAPTURE_TIME_SUFFIX = re.compile(r"_\d{8}T\d{6}Z$")
 
 
 class IngestJsonCommandError(ValueError):
@@ -150,9 +156,13 @@ def ingest_json_files(
     *,
     capture_timing: str,
     dry_run: bool,
+    minimum_players: int = 0,
     clock: Callable[[], datetime] = utc_now,
 ) -> JsonIngestRunResult:
-    """Validate or ingest every selected artifact, independently by LTE."""
+    """Validate or ingest every selected artifact, independently by LTE.
+
+    A leaderboard with fewer than minimum_players is recorded as an error instead.
+    """
 
     if capture_timing not in {"delayed", "on-time"}:
         raise IngestJsonCommandError(f"unsupported capture timing: {capture_timing}")
@@ -193,6 +203,7 @@ def ingest_json_files(
                 candidate,
                 method=method,
                 dry_run=dry_run,
+                minimum_players=minimum_players,
                 clock=clock,
             )
         )
@@ -230,6 +241,7 @@ def _process_artifact(
     *,
     method: str,
     dry_run: bool,
+    minimum_players: int,
     clock: Callable[[], datetime],
 ) -> JsonIngestFileResult:
     lte_guid = candidate.lte_guid
@@ -289,6 +301,11 @@ def _process_artifact(
             player_observed_at=observed_at,
             accept_custom_data=method == JSON_METHOD_ON_TIME,
         )
+        if parsed.player_count < minimum_players:
+            raise IngestJsonFileError(
+                f"leaderboard has only {parsed.player_count} players; "
+                f"at least {minimum_players} are expected"
+            )
         _stage_players(connection, lte_key, parsed)
         assert_artifact_unchanged(candidate.path, initial_stat)
 
@@ -524,8 +541,7 @@ _UNSUPPORTED = object()
 
 
 def _guid_from_filename(name: str) -> str | None | object:
-    if name.endswith(".json.gz"):
-        return name[: -len(".json.gz")] or None
-    if name.endswith(".json"):
-        return name[: -len(".json")] or None
+    for suffix in (".json.gz", ".json"):
+        if name.endswith(suffix):
+            return _CAPTURE_TIME_SUFFIX.sub("", name[: -len(suffix)]) or None
     return _UNSUPPORTED

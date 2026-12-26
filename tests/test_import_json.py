@@ -432,6 +432,8 @@ class JsonIngestionTests(unittest.TestCase):
                             str(artifact),
                             "--capture-timing",
                             "on-time",
+                            "--minimum-players",
+                            "1",
                             "--dry-run",
                         ]
                     )
@@ -446,6 +448,41 @@ class JsonIngestionTests(unittest.TestCase):
             self.assertEqual(summary["playersInserted"], 0)
             self.assertIsInstance(summary["results"], list)
             self.assertEqual(summary["results"][0]["outcome"], "validated")
+
+
+    def test_capture_name_and_minimum_players(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            root = Path(temporary_directory)
+            database = root / "archive.sqlite"
+            artifact = root / "LTE-ONE_20260814T000003Z.json.gz"
+            initialize_database(database)
+            connection = connect_database(database)
+            add_lte(connection, "LTE-ONE")
+            write_payload(artifact, payload("LTE-ONE"))
+
+            refused = ingest_json_files(
+                connection,
+                artifact,
+                capture_timing="on-time",
+                dry_run=False,
+                minimum_players=1_000,
+            )
+            row = connection.execute(
+                "SELECT ingestProcessStatus, ingestProcessLastError FROM lte"
+            ).fetchone()
+            self.assertEqual(refused.files_failed, 1)
+            self.assertEqual(row["ingestProcessStatus"], "error")
+            self.assertIn("only 2 players", row["ingestProcessLastError"])
+            self.assertEqual(
+                connection.execute("SELECT count(*) FROM lte_player").fetchone()[0], 0
+            )
+
+            # The owner has looked at it and imports it anyway
+            imported = ingest_json_files(
+                connection, artifact, capture_timing="on-time", dry_run=False
+            )
+            connection.close()
+            self.assertEqual(imported.players_inserted, 2)
 
 
 if __name__ == "__main__":

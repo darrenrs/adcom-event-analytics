@@ -27,11 +27,11 @@ class DatabaseTests(unittest.TestCase):
 
             self.assertTrue(first.created)
             self.assertEqual(
-                first.applied_versions, (1, 2, 3, 4, 5, 6, 7, 8, 9, 10)
+                first.applied_versions, (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11)
             )
             self.assertFalse(second.created)
             self.assertEqual(second.applied_versions, ())
-            self.assertEqual(checked.migration_version, 10)
+            self.assertEqual(checked.migration_version, 11)
 
             connection = connect_database(path)
             try:
@@ -78,7 +78,7 @@ class DatabaseTests(unittest.TestCase):
             connection.execute(
                 """
                 INSERT INTO schema_migration (version, name, sha256, appliedAt)
-                VALUES (11, 'future.sql', ?, '2026-01-01T00:00:00.000000Z')
+                VALUES (12, 'future.sql', ?, '2026-01-01T00:00:00.000000Z')
                 """,
                 ("0" * 64,),
             )
@@ -123,7 +123,7 @@ class DatabaseTests(unittest.TestCase):
 
             result = initialize_database(path)
             self.assertEqual(
-                result.applied_versions, (2, 3, 4, 5, 6, 7, 8, 9, 10)
+                result.applied_versions, (2, 3, 4, 5, 6, 7, 8, 9, 10, 11)
             )
 
             connection = connect_database(path)
@@ -221,7 +221,7 @@ class DatabaseTests(unittest.TestCase):
 
             result = initialize_database(path)
             self.assertEqual(
-                result.applied_versions, (3, 4, 5, 6, 7, 8, 9, 10)
+                result.applied_versions, (3, 4, 5, 6, 7, 8, 9, 10, 11)
             )
 
             connection = connect_database(path)
@@ -297,7 +297,7 @@ class DatabaseTests(unittest.TestCase):
 
             self.assertTrue(observed_migration_3)
             self.assertEqual(
-                result.applied_versions, (3, 4, 5, 6, 7, 8, 9, 10)
+                result.applied_versions, (3, 4, 5, 6, 7, 8, 9, 10, 11)
             )
             connection = connect_database(path)
             try:
@@ -337,7 +337,7 @@ class DatabaseTests(unittest.TestCase):
                 connection.close()
 
             result = initialize_database(path)
-            self.assertEqual(result.applied_versions, (4, 5, 6, 7, 8, 9, 10))
+            self.assertEqual(result.applied_versions, (4, 5, 6, 7, 8, 9, 10, 11))
 
             connection = connect_database(path)
             try:
@@ -400,7 +400,7 @@ class DatabaseTests(unittest.TestCase):
                 connection.close()
 
             result = initialize_database(path)
-            self.assertEqual(result.applied_versions, (5, 6, 7, 8, 9, 10))
+            self.assertEqual(result.applied_versions, (5, 6, 7, 8, 9, 10, 11))
 
             connection = connect_database(path)
             try:
@@ -479,7 +479,7 @@ class DatabaseTests(unittest.TestCase):
                 initialize_database(path)
 
             result = initialize_database(path)
-            self.assertEqual(result.applied_versions, (6, 7, 8, 9, 10))
+            self.assertEqual(result.applied_versions, (6, 7, 8, 9, 10, 11))
 
             connection = connect_database(path)
             try:
@@ -678,7 +678,7 @@ class DatabaseTests(unittest.TestCase):
             connection.close()
 
             result = initialize_database(path)
-            self.assertEqual(result.applied_versions, (7, 8, 9, 10))
+            self.assertEqual(result.applied_versions, (7, 8, 9, 10, 11))
             connection = connect_database(path)
             try:
                 self.assertEqual(
@@ -782,7 +782,7 @@ class DatabaseTests(unittest.TestCase):
             connection.close()
 
             result = initialize_database(path)
-            self.assertEqual(result.applied_versions, (8, 9, 10))
+            self.assertEqual(result.applied_versions, (8, 9, 10, 11))
             connection = connect_database(path)
             try:
                 probe = connection.execute(
@@ -881,7 +881,7 @@ class DatabaseTests(unittest.TestCase):
             connection.close()
 
             result = initialize_database(path)
-            self.assertEqual(result.applied_versions, (10,))
+            self.assertEqual(result.applied_versions, (10, 11))
             connection = connect_database(path)
             try:
                 connection.execute(

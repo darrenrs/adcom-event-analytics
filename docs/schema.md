@@ -1,7 +1,7 @@
 # Provisional SQLite Schema and Ingestion Specification
 
-Status: Stages 1-6 schema implemented; future analytical additions remain provisional
-Last revised: 2026-08-30
+Status: Implemented through migration 11
+Last revised: 2026-12-26
 
 This document is the current source of truth for the leaderboard archive schema and ingestion behavior. It is intentionally versioned with the application because the schema is still expected to change.
 
@@ -457,6 +457,21 @@ query requires it; the current candidate is a partial
 | `lteRegistrationStatus` | Registration state: 0 pending, 1 found (including conflicts), 2 terminal absence/incomplete registration |
 | `lteRegistrationObservedAt` | Time the committed registration record was observed |
 
+### `game_version`, `balance_file`, and `lte_trophy_maximum`
+
+The most trophies a player could realistically earn in each event, and what it was
+calculated from.
+
+- `game_version`: the UTC date each version of the game counts from. An event uses the
+  version that counted on the day it started.
+- `balance_file`: the game's own balance files, compressed with gzip. A file can change
+  without a new version, so a theme can have several for one version. An event uses the
+  newest one saved before it ended, or the first one after.
+- `lte_trophy_maximum`: one row per finished event. `maximumMonth`, `maximumYear`, and
+  `maximumNonstop` assume 30 days, 365 days, and an unlimited number of time warps.
+  `revRushes` lists the Rev Rushes that overlapped the event. A row is calculated again
+  when its balance file, its Rev Rushes, or `calculatorVersion` no longer match.
+
 ### `lte_registration_conflict`
 
 ```sql
@@ -582,12 +597,10 @@ CASE
 END
 ```
 
-This analytical position is not stored in `lte_player`. Queries and reports
-derive it from the current canonical `position` and `segmentId` values, normally
-after restricting the input rows to one LTE. Consequently, later registration
-enrichment can change a player's segment without requiring a stored segment-
-rank rewrite. `segmentPositionReported` separately retains the normalized
-source observation for diagnostics.
+It is saved as `segmentPosition`, with the number of players in the shortboard as
+`segmentPlayerCount`, by `shortboard-places` once an event is complete. Counting it
+for every page view would be too slow. `segmentPositionReported` separately retains
+the normalized source observation for diagnostics.
 
 Interpretation by method:
 
@@ -598,7 +611,7 @@ Interpretation by method:
 | `apiJsonIngestDelayed` | Reconstructed after registration enrichment completes |
 | `apiLive` | Reconstructed after registration enrichment completes |
 | `apiLiveDelayed` | Reconstructed after registration enrichment completes |
-| `csvOldSchema` | Estimated because the source can omit players |
+| `csvOldSchema` | Not saved because the source can omit players |
 | `missingArchived` | Unavailable because the selected sample does not contain complete segments |
 
 `segmentPositionReported` is retained only for historical inspection and backend diagnostics.

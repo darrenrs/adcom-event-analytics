@@ -15,9 +15,12 @@ from adcom_archive.timestamps import format_timestamp, utc_now
 MIGRATION_TABLE = "schema_migration"
 REQUIRED_TABLES = {
     MIGRATION_TABLE,
+    "balance_file",
+    "game_version",
     "lte",
     "lte_player",
     "lte_registration_conflict",
+    "lte_trophy_maximum",
     "missing_archived_player",
     "missing_archived_probe",
 }
@@ -76,6 +79,7 @@ def migrations() -> tuple[Migration, ...]:
         (8, "0008_found_excluded_probe.sql", True),
         (9, "0009_process_error_history.sql", True),
         (10, "0010_missing_archive_process_queue.sql", True),
+        (11, "0011_statistics.sql", False),
     )
     result = []
     for version, name, requires_foreign_keys_off in definitions:

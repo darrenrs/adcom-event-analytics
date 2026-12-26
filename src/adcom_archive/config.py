@@ -99,6 +99,15 @@ class Config:
             "ADCOM_ENRICHMENT_TRANSIENT_RETRY_DELAY_SECONDS",
         )
 
+    def revrush_base_url(self) -> str:
+        return self._real_value("ADCOM_REVRUSH_BASE_URL")
+
+    def revrush_token(self) -> str:
+        return self._real_value("ADCOM_REVRUSH_TOKEN")
+
+    def assets_url(self) -> str:
+        return self.values.get("ADCOM_ASSETS_URL") or "http://localhost:3002"
+
     def anchor_player_ids(self) -> tuple[str, ...]:
         raw = self._required("ADCOM_ANCHOR_PLAYER_IDS")
         values = tuple(part.strip() for part in raw.split(","))
@@ -114,6 +123,12 @@ class Config:
         if len(set(values)) != len(values):
             raise ConfigError("ADCOM_ANCHOR_PLAYER_IDS contains a duplicate entry")
         return values
+
+    def _real_value(self, name: str) -> str:
+        value = self._required(name)
+        if value.startswith("REPLACE_WITH_"):
+            raise ConfigError(f"{name} is still a placeholder")
+        return value
 
     def _required(self, name: str) -> str:
         value = self.values.get(name)

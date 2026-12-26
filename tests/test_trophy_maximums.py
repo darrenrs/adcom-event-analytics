@@ -7,9 +7,11 @@ import sqlite3
 import sys
 import tempfile
 import unittest
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
+
+from adcom_archive import balance_catalog, trophy_simulation
 
 
 SCRIPT = Path(__file__).parent.parent / "tools" / "trophy_maximums.py"
@@ -20,12 +22,11 @@ sys.modules[SPEC.name] = trophy_maximums
 SPEC.loader.exec_module(trophy_maximums)
 
 
-BalanceSimulator = trophy_maximums.BalanceSimulator
-ScheduledLte = trophy_maximums.ScheduledLte
+BalanceSimulator = trophy_simulation.BalanceSimulator
+ScheduledLte = trophy_simulation.ScheduledLte
 expand_schedule = trophy_maximums.expand_schedule
 load_database_events = trophy_maximums.load_database_events
-load_version_catalogs = trophy_maximums.load_version_catalogs
-load_revrush_snapshots = trophy_maximums.load_revrush_snapshots
+load_version_catalogs = balance_catalog.load_version_catalogs
 write_tsv = trophy_maximums.write_tsv
 
 
@@ -173,7 +174,7 @@ class TrophyMaximumTests(unittest.TestCase):
             events = load_database_events(
                 database,
                 (
-                    trophy_maximums.VersionBalanceCatalog(
+                    balance_catalog.VersionBalanceCatalog(
                         "6.53",
                         datetime(2025, 12, 2, tzinfo=UTC),
                         {"stone": ("stone-bal-4", Path("stone.json"))},
@@ -208,13 +209,13 @@ class TrophyMaximumTests(unittest.TestCase):
             connection.close()
 
             with self.assertRaisesRegex(
-                trophy_maximums.TrophySimulationError,
+                trophy_simulation.TrophySimulationError,
                 "unknown",
             ):
                 load_database_events(
                     database,
                     (
-                        trophy_maximums.VersionBalanceCatalog(
+                        balance_catalog.VersionBalanceCatalog(
                             "6.53",
                             datetime(2025, 12, 2, tzinfo=UTC),
                             {"stone": ("stone-bal-4", Path("stone.json"))},
@@ -395,7 +396,7 @@ class TrophyMaximumTests(unittest.TestCase):
     def test_scheduled_lte_uses_exact_duration_for_warp_count(self) -> None:
         event = ScheduledLte(
             datetime(2026, 1, 1, tzinfo=UTC),
-            datetime(2026, 1, 2, tzinfo=UTC) - trophy_maximums.timedelta(minutes=1),
+            datetime(2026, 1, 2, tzinfo=UTC) - timedelta(minutes=1),
             "a",
             "alpha",
             "one-off",
@@ -463,29 +464,29 @@ class TrophyMaximumTests(unittest.TestCase):
     def test_premium_revrush_branch_and_rank_condition_are_resolved(self) -> None:
         simulator = BalanceSimulator("test-bal", small_balance())
         when = datetime(2026, 1, 1, 1, tzinfo=UTC)
-        window = trophy_maximums.RevRushWindow(
+        window = trophy_simulation.RevRushWindow(
             event_id="rush-1",
             display_name="Test Rush",
             start=datetime(2026, 1, 1, tzinfo=UTC),
             end=datetime(2026, 1, 2, tzinfo=UTC),
             priority=0,
             modifications=(
-                trophy_maximums.RushModification(
+                trophy_simulation.RushModification(
                     "Experiments",
                     (("ExperimentId", "PROP"), ("rewards.0.value", 4)),
                     2,
                 ),
-                trophy_maximums.RushModification(
+                trophy_simulation.RushModification(
                     "Experiments",
                     (("ExperimentId", "DAY_WARP"), ("rewards.0.value", 172_800)),
                     1,
                 ),
-                trophy_maximums.RushModification(
+                trophy_simulation.RushModification(
                     "Variables",
                     (("calendar_trophy_count_multiplier", 2),),
                     1,
                 ),
-                trophy_maximums.RushModification(
+                trophy_simulation.RushModification(
                     "Variables",
                     (("calendar_free_gacha_cooldown", 5),),
                     1,
@@ -493,10 +494,10 @@ class TrophyMaximumTests(unittest.TestCase):
             ),
         )
 
-        rank_one = trophy_maximums.effective_rush_effects(
+        rank_one = trophy_simulation.effective_rush_effects(
             simulator, (window,), when, 1
         )
-        rank_two = trophy_maximums.effective_rush_effects(
+        rank_two = trophy_simulation.effective_rush_effects(
             simulator, (window,), when, 2
         )
 
@@ -509,14 +510,14 @@ class TrophyMaximumTests(unittest.TestCase):
     def test_revrush_cannot_lengthen_a_faster_balance_cooldown(self) -> None:
         simulator = BalanceSimulator("test-bal", small_balance())
         when = datetime(2026, 1, 1, 1, tzinfo=UTC)
-        window = trophy_maximums.RevRushWindow(
+        window = trophy_simulation.RevRushWindow(
             event_id="slow-fixed-cooldown",
             display_name="Gacha Cooldown",
             start=datetime(2026, 1, 1, tzinfo=UTC),
             end=datetime(2026, 1, 2, tzinfo=UTC),
             priority=0,
             modifications=(
-                trophy_maximums.RushModification(
+                trophy_simulation.RushModification(
                     "Variables",
                     (("calendar_free_gacha_cooldown", 20),),
                     1,
@@ -524,7 +525,7 @@ class TrophyMaximumTests(unittest.TestCase):
             ),
         )
 
-        effects = trophy_maximums.effective_rush_effects(
+        effects = trophy_simulation.effective_rush_effects(
             simulator, (window,), when, 1
         )
 
@@ -536,19 +537,19 @@ class TrophyMaximumTests(unittest.TestCase):
         start = datetime(2026, 1, 1, tzinfo=UTC)
         event = ScheduledLte(
             start,
-            start + trophy_maximums.timedelta(seconds=30),
+            start + timedelta(seconds=30),
             "test-bal",
             "test",
             "database",
         )
-        window = trophy_maximums.RevRushWindow(
+        window = trophy_simulation.RevRushWindow(
             event_id="rush-1",
             display_name="Trophy Rush",
-            start=start + trophy_maximums.timedelta(seconds=10),
-            end=start + trophy_maximums.timedelta(seconds=25),
+            start=start + timedelta(seconds=10),
+            end=start + timedelta(seconds=25),
             priority=0,
             modifications=(
-                trophy_maximums.RushModification(
+                trophy_simulation.RushModification(
                     "Variables",
                     (("calendar_trophy_count_multiplier", 2),),
                     1,
@@ -594,7 +595,9 @@ class TrophyMaximumTests(unittest.TestCase):
                 encoding="utf-8",
             )
 
-            snapshots = load_revrush_snapshots(path)
+            snapshots = trophy_simulation.parse_revrush_calendars(
+                trophy_simulation.load_json(path)
+            )
 
             self.assertEqual(
                 dict(snapshots["6.37"][0].modifications[0].overrides)[

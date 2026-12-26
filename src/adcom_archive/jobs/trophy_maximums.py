@@ -79,7 +79,8 @@ def save_balance_files(
 
     added = 0
     with connection:
-        for theme_id, content in files.items():
+        for theme_id, original in files.items():
+            content = _compact_json(original)
             cursor = connection.execute(
                 """
                 INSERT INTO balance_file (gameVersion, themeId, sha256, content, savedAt)
@@ -96,6 +97,16 @@ def save_balance_files(
             )
             added += cursor.rowcount
     return added
+
+
+def _compact_json(content: bytes) -> bytes:
+    """The same data always as the same bytes. Sources format their files differently."""
+
+    try:
+        data = json.loads(content)
+    except ValueError:
+        return content  # Reported when a maximum is calculated from it
+    return json.dumps(data, separators=(",", ":"), ensure_ascii=False).encode()
 
 
 def load_balance_catalogs(

@@ -137,6 +137,13 @@ class SavedMaximumTests(unittest.TestCase):
         self.assertIn("no game version", result.failed[1])
         self.assertEqual(self.maximums(), {})
 
+    def test_another_format_of_the_same_file_is_not_new(self) -> None:
+        self.save("6.1", "2025-12-01")
+        self.save("6.1", "2025-12-01", json.dumps(small_balance(), indent=2).encode())
+        self.assertEqual(
+            self.connection.execute("SELECT count(*) FROM balance_file").fetchone()[0], 1
+        )
+
     def test_file_changed_within_a_version(self) -> None:
         set_game_version(self.connection, "6.1", "2025-12-01")
         for day, content in ((5, b"early"), (20, b"late")):

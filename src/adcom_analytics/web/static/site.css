@@ -364,7 +364,7 @@ dd {
 }
 
 dd .of {
-  font-size: 50%;
+  font-size: 13px;
 }
 
 dd .of span {
@@ -871,6 +871,10 @@ tr.me td:first-child {
 
 dl+dl {
   margin-top: -4px;
+}
+
+.p+dl {
+  margin-top: 12px;
 }
 
 .sr {

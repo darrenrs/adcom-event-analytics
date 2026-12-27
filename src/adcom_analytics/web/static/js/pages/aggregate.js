@@ -145,7 +145,15 @@ export async function aggregatePage() {
     note(
       'Both lists leave out players who have ever scored more trophies than is realistically possible in an event. That limit is shown as “Maximum trophies” on each event’s page. Events with a known issue, marked with a red asterisk, are not checked.',
     ),
-    heading('Perfect Attendance'),
+    heading('Events Played'),
+    note(
+      'How many of the ',
+      figure(number(data.eventsPlayed.events)),
+      ' events with complete results each player has played, for everyone with at least one. Another ',
+      figure(number(site.events.filter((event) => event.status === 'archived').length)),
+      ' events, mostly from 2025 and early 2026, are missing players and are not counted, so the real numbers are higher for anyone who played in them.',
+    ),
+    eventsPlayedChart(data.eventsPlayed),
     statistics([
       [
         'Players who have never missed an event',
@@ -162,15 +170,6 @@ export async function aggregatePage() {
       ],
     ]),
     note('Since the full rollout of the modern leaderboards on August 30, 2022.'),
-    heading('Events Played'),
-    note(
-      'How many of the ',
-      figure(number(data.eventsPlayed.events)),
-      ' events with complete results each player has played, for everyone with at least one. Another ',
-      figure(number(site.events.filter((event) => event.status === 'archived').length)),
-      ' events, mostly from 2025 and early 2026, are missing players and are not counted, so the real numbers are higher for anyone who played in them.',
-    ),
-    eventsPlayedChart(data.eventsPlayed),
     heading('Player Retention'),
     note(
       'Accounts created in each quarter, and the share of them who played at least one event in that quarter and each later one. Most accounts never play an event. The first row includes everyone who was already playing, and 2026 Q1 only counts events from February on.',

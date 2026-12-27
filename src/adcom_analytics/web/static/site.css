@@ -1,5 +1,28 @@
+/* IBM Plex, from the npm packages @ibm/plex-sans 2.0.0 and @ibm/plex-mono 2.5.0 */
+@font-face {
+  font-family: "IBM Plex Sans";
+  font-weight: 400;
+  font-display: swap;
+  src: url("fonts/IBMPlexSans-Regular-Latin1.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "IBM Plex Sans";
+  font-weight: 600 700;
+  font-display: swap;
+  src: url("fonts/IBMPlexSans-SemiBold-Latin1.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "IBM Plex Mono";
+  font-weight: 400;
+  font-display: swap;
+  src: url("fonts/IBMPlexMono-Regular-Latin1.woff2") format("woff2");
+}
+
 :root {
-  --mono: ui-monospace,"SF Mono",Menlo,Consolas,monospace;
+  --sans: "IBM Plex Sans",system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+  --mono: "IBM Plex Mono",ui-monospace,"SF Mono",Menlo,Consolas,monospace;
   color-scheme: light;
   --bg: #f7f7f5;
   --pn: #fff;
@@ -51,7 +74,7 @@ body {
   margin: 0;
   background: var(--bg);
   color: var(--tx);
-  font: 14px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+  font: 14px/1.5 var(--sans);
 }
 
 .f {
@@ -347,7 +370,7 @@ dd .of {
 }
 
 dd .of span {
-  font-family: system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+  font-family: var(--sans);
 }
 
 dd.w {
@@ -376,7 +399,7 @@ dd.w {
 
 .est {
   color: var(--wn);
-  font: 12px system-ui,sans-serif;
+  font: 12px var(--sans);
   margin-left: 6px;
 }
 
@@ -451,7 +474,7 @@ dl.sum {
 }
 
 .wd {
-  font: 14px system-ui,sans-serif;
+  font: 14px var(--sans);
 }
 
 .all {

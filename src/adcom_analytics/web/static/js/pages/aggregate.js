@@ -1,9 +1,9 @@
 // Totals across events. Only ones that the missing archived results cannot change much.
 
 import { barChart } from '../charts.js';
-import { loadAggregate, site } from '../data.js';
+import { loadAggregate } from '../data.js';
 import { h } from '../dom.js';
-import { figure, number } from '../format.js';
+import { day, figure, number } from '../format.js';
 import { heading, note, playerLink, statistics } from '../parts.js';
 import { playerName } from '../rules.js';
 import { table } from '../table.js';
@@ -98,7 +98,7 @@ function eventsPlayedChart({ events, players }) {
     const to = Math.min(events, before + EVENTS_IN_BAR);
     return {
       count: players.slice(before, to).reduce((a, b) => a + b, 0),
-      tick: before % 50 === 0 ? number(before) : '',
+      tick: before % 10 === 0 ? number(before) : '',
       tickAtEdge: true,
       label: () => [
         figure(to === before + 1 ? number(to) : `${number(before + 1)}–${number(to)}`),
@@ -147,11 +147,14 @@ export async function aggregatePage() {
     ),
     heading('Events Played'),
     note(
-      'How many of the ',
+      'How many events each player has played in the last year, out of ',
       figure(number(data.eventsPlayed.events)),
-      ' events with complete results each player has played, for everyone with at least one. Another ',
-      figure(number(site.events.filter((event) => event.status === 'archived').length)),
-      ' events, mostly from 2025 and early 2026, are missing players and are not counted, so the real numbers are higher for anyone who played in them.',
+      '. Players with none are left out.',
+      !data.eventsPlayed.isFullYear && [
+        ' Results are only complete again since ',
+        figure(day(new Date(data.eventsPlayed.since))),
+        ', so earlier events are not counted.',
+      ],
     ),
     eventsPlayedChart(data.eventsPlayed),
     statistics([

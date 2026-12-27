@@ -23,6 +23,7 @@ from adcom_analytics.archive import Event, load_events, open_archive
 from adcom_analytics.icons import build_favicon, build_icons
 from adcom_analytics.totals import (
     aggregate_statistics,
+    events_played_in_last_year,
     event_counts,
     open_totals,
     shared_numbers,
@@ -101,6 +102,7 @@ class SiteData:
                 rebuild=rebuild,
                 progress=progress,
             )
+            events_played = events_played_in_last_year(archive, events)
         finally:
             archive.close()
 
@@ -136,10 +138,10 @@ class SiteData:
                             "topBracketScores",
                             "neverMissed",
                             "accounts",
-                            "eventsPlayed",
                             "retention",
                         )
                     }
+                    | {"eventsPlayed": events_played}
                 ),
             ),
             "totals": totals_path.name,

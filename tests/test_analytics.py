@@ -26,6 +26,7 @@ from adcom_analytics.website import RateLimit, create_app
 from adcom_archive.database import connect_database, initialize_database
 from adcom_archive.jobs.import_json import ingest_json_files
 from adcom_archive.shortboards import save_shortboard_places
+from adcom_archive.timestamps import format_timestamp
 
 
 class RuleTests(unittest.TestCase):
@@ -137,20 +138,42 @@ class AnalyticsTests(unittest.TestCase):
         )
         self.assertEqual(aggregate["accounts"], max(row[1] or 0 for row in rows))
 
-    def test_events_with_missing_players_are_not_counted_as_played(self) -> None:
-        self.add_events(1, 2, 3)
-        self.connection.execute(
-            "UPDATE lte SET ingestMethod = 'missingArchived', "
-            "ingestFilePath = NULL, ingestFileSha256 = NULL WHERE lteKey = 2"
-        )
+    def test_events_played_covers_the_complete_events_of_the_last_year(self) -> None:
+        # Events are a week apart, so event 1 is more than a year before event 54
+        game.add_schedule(self.connection, range(54, 58))
+        self.add_events(1, 2, 3, 4, 54)
+        for key in (2, 4):
+            self.connection.execute(
+                "UPDATE lte SET ingestMethod = 'missingArchived', "
+                "ingestFilePath = NULL, ingestFileSha256 = NULL WHERE lteKey = ?",
+                (key,),
+            )
         self.connection.commit()
         self.update()
-        played = Counter(row["id"] for key in (1, 3) for row in game.results(key))
-        expected = Counter(played.values())
-        aggregate = json.loads(self.read(self.site.index()["aggregate"]))
-        self.assertEqual(
-            aggregate["eventsPlayed"], {"events": 2, "players": [expected[1], expected[2]]}
-        )
+
+        def events_played() -> dict[str, Any]:
+            return json.loads(self.read(self.site.index()["aggregate"]))["eventsPlayed"]
+
+        def expected(*keys: int) -> list[int]:
+            played = Counter(row["id"] for key in keys for row in game.results(key))
+            counts = Counter(played.values())
+            return [counts[events] for events in range(1, len(keys) + 1)]
+
+        shown = events_played()
+        self.assertEqual((shown["events"], shown["players"]), (2, expected(3, 54)))
+        self.assertEqual(shown["since"], format_timestamp(game.event_times(3)[0]))
+        self.assertFalse(shown["isFullYear"])  # It begins with event 2
+
+        self.add_events(56)
+        self.update()
+        shown = events_played()
+        self.assertEqual((shown["events"], shown["players"]), (2, expected(54, 56)))
+        self.assertFalse(shown["isFullYear"])  # It begins with event 4
+
+        self.add_events(57)
+        self.update()
+        self.assertEqual(events_played()["players"], expected(54, 56, 57))
+        self.assertTrue(events_played()["isFullYear"])
 
     def test_adding_events_one_at_a_time_equals_a_rebuild(self) -> None:
         other = SiteData(self.root / "other")

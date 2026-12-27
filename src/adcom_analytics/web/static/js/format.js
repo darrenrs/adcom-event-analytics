@@ -9,7 +9,10 @@ export const figure = (text) => h('span', { class: 'f' }, text);
 
 export const unit = (text) => h('span', { class: 'wd' }, text);
 
-export const percent = (part, whole) => `${((part / whole) * 100).toFixed(2)}%`;
+export function percent(part, whole) {
+  const text = ((part / whole) * 100).toFixed(2);
+  return part > 0 && text === '0.00' ? '<0.01%' : `${text}%`;
+}
 
 export const players = (count) => [figure(number(count)), count === 1 ? ' player' : ' players'];
 

@@ -110,7 +110,7 @@ docker compose up -d --build
 .venv/bin/python -m unittest discover -s tests
 ```
 
-The tests use small made-up data and never contact the game. They need the `[site]` packages.
+The tests use small made-up data and never contact the game. They need the `[site]` packages. Two of them also need Node.js and are skipped without it.
 
 ## Documentation
 

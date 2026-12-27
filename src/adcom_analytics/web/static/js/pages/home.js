@@ -8,6 +8,11 @@ export const finishedEvents = () =>
   site.events.filter((event) => ['complete', 'archived', 'processing'].includes(event.status))
     .length;
 
+// Players who are only in results that could not be saved. Estimated once, on 2026-12-26: from
+// the accounts created during the outage and the usual share of accounts that play an event.
+// Hiding stretches of complete events in the same way gave the range
+const MISSING_PLAYERS = { estimate: 213_000, low: 185_000, high: 241_000 };
+
 export function homePage() {
   const { events } = site;
   const withStatus = (...statuses) => events.filter((e) => statuses.includes(e.status));
@@ -18,6 +23,9 @@ export function homePage() {
     ...withStatus('future').slice(0, 5),
   ];
   const first = events.find((event) => event.saved);
+  const total = (key) => events.reduce((sum, event) => sum + (event[key] ?? 0), 0);
+  const played = total('players');
+  const saved = total('saved');
   return [
     h('h1', {}, 'Home'),
     note(
@@ -28,10 +36,7 @@ export function homePage() {
         [
           ['Events that have finished', number(finishedEvents())],
           ['Since first recorded event', yearsAndMonths(first.start, new Date())],
-          [
-            'Total leaderboard entries',
-            number(events.reduce((sum, event) => sum + (event.players ?? 0), 0)),
-          ],
+          ['Saved leaderboard entries', number(saved)],
           ['Unique players in database', number(site.uniquePlayers)],
         ],
         'sum',
@@ -42,7 +47,13 @@ export function homePage() {
           h(
             'div',
             {},
-            'True number of event participants is slightly higher due to missing data',
+            'Roughly ',
+            figure(number(MISSING_PLAYERS.estimate)),
+            ' (90% ',
+            figure(`${number(MISSING_PLAYERS.low)}–${number(MISSING_PLAYERS.high)}`),
+            ') more unique players over ',
+            figure(number(played - saved)),
+            ' missing records.',
           ),
         ),
       ),

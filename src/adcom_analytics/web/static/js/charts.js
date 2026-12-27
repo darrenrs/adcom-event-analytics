@@ -1,7 +1,7 @@
 // The charts: players per event, bars, running totals, and the join time grid.
 
 import { h, onWidthChange, reserveHeight, svg } from './dom.js';
-import { day, eventDays, figure, number, players } from './format.js';
+import { day, eventDays, figure, number, percent, players } from './format.js';
 import { EVENT_TYPES, typeLabel } from './rules.js';
 
 const DAY = 24 * 3600 * 1000;
@@ -251,8 +251,8 @@ export function barChart(title, bins, description, below = 'at or below') {
     ...bins[index].label(),
     ': ',
     ...(forMode === 'pmf'
-      ? [...players(bins[index].count), ' (', figure(`${shares[index].toFixed(2)}%`), ')']
-      : [figure(`${cumulative[index].toFixed(2)}%`), ` of players ${below}`]),
+      ? [...players(bins[index].count), ' (', figure(percent(bins[index].count, total)), ')']
+      : [figure(percent(cumulative[index], 100)), ` of players ${below}`]),
   ];
 
   function draw() {
@@ -571,7 +571,7 @@ export function joinTimeGrid(event, { step, edges, counts, medians }) {
       ' trophies): ',
       ...players(count),
       ' (',
-      figure(`${((count / totals[column]) * 100).toFixed(2)}%`),
+      figure(percent(count, totals[column])),
       ') got ',
       figure(to === from ? number(from) : `${number(from)}–${number(to)}`),
       ' trophies',

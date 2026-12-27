@@ -128,5 +128,9 @@ export function playerName(playerNumber) {
 
 // --- Results -------------------------------------------------------------------------
 
+// Not the same as the row, because a few old events have missing places
+export const trophiesAt = (results, place) =>
+  results.find((result) => result.place === place)?.trophies ?? null;
+
 export const isOverMaximum = (trophies, event) =>
   event.maximum != null && trophies > event.maximum;

@@ -39,6 +39,7 @@ import {
   STATUSES,
   isOverMaximum,
   playerName,
+  trophiesAt,
 } from '../rules.js';
 import { countOf, field, select, table } from '../table.js';
 
@@ -146,7 +147,8 @@ function groupBy(results, key) {
     max: trophies[0],
     min: trophies.at(-1),
     median: median(trophies),
-    mean: Math.round(mean(trophies)),
+    // Trophies only come in tens
+    mean: Math.round(mean(trophies) / 10) * 10,
   }));
 }
 
@@ -226,9 +228,11 @@ function bracketPanel(event, results) {
     ['Top 25', 25],
     ['Top 100', 100],
     ...byShare,
-  ].map(([bracket, place]) => ({ bracket, place }));
-  const trophiesAt = (place) =>
-    results[Math.min(results.length, Math.max(1, place)) - 1].trophies;
+  ].map(([bracket, place]) => ({
+    bracket,
+    place: Math.max(1, place),
+    trophies: trophiesAt(results, Math.max(1, place)),
+  }));
   return h(
     'section',
     { class: 'p bk' },
@@ -247,7 +251,7 @@ function bracketPanel(event, results) {
           key: 'trophies',
           label: 'Trophies',
           numeric: true,
-          render: (row) => number(trophiesAt(row.place)),
+          render: (row) => (row.trophies == null ? '–' : number(row.trophies)),
         },
       ],
     }).box,

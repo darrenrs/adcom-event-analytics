@@ -1,7 +1,7 @@
 // Totals across events. Only ones that the missing archived results cannot change much.
 
-import { loadAggregate } from '../data.js';
-import { h } from '../dom.js';
+import { loadAggregate, site } from '../data.js';
+import { h, muted } from '../dom.js';
 import { figure, number } from '../format.js';
 import { heading, note, playerLink, statistics } from '../parts.js';
 import { playerName } from '../rules.js';
@@ -125,7 +125,16 @@ export async function aggregatePage() {
       'Both lists leave out players who have ever scored more trophies than is realistically possible in an event. That limit is shown as “Maximum trophies” on each event’s page. Events with a known issue, marked with a red asterisk, are not checked.',
     ),
     heading('Perfect Attendance'),
-    statistics([['Players who have never missed an event', number(data.neverMissed)]]),
+    statistics([
+      [
+        'Players who have never missed an event',
+        [
+          number(data.neverMissed),
+          ' ',
+          muted(`${((data.neverMissed / site.uniquePlayers) * 100).toFixed(5)}%`),
+        ],
+      ],
+    ]),
     note('Since the full rollout of the modern leaderboards on August 30, 2022.'),
     heading('Player Retention'),
     note(

@@ -62,7 +62,7 @@ export function playersPerEventChart(events) {
     dot.setAttribute('fill', `var(--s${event.type})`);
     dot.setAttribute('visibility', 'visible');
     readout.replaceChildren(
-      h('a', { href: `#event/${event.number}` }, event.name),
+      h('a', { href: `/event/${event.number}` }, event.name),
       ', ',
       ...eventDays(event),
       ': ',

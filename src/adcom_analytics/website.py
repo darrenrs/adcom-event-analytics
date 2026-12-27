@@ -25,6 +25,16 @@ WEB_ROOT = Path(__file__).parent / "web"
 ID_LOOKUPS_PER_MINUTE = 10
 PLAYER_PAGES_PER_MINUTE = 60
 
+# main.js chooses the page for these addresses
+_PAGES = (
+    "/",
+    "/events",
+    "/event/{number:int}",
+    "/history",
+    "/history/{number:int}",
+    "/player/{number:int}",
+    "/aggregate",
+)
 _DATA_FILE = re.compile(r"[a-z0-9-]+\.(json|bin|webp)")
 _MEDIA_TYPES = {
     "json": "application/json",
@@ -91,7 +101,9 @@ def visitor_of(request: Request) -> str:
 
 
 def create_app(archive_path: Path, site_directory: Path) -> FastAPI:
-    app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+    app = FastAPI(
+        docs_url=None, redoc_url=None, openapi_url=None, redirect_slashes=False
+    )
     site = SiteData(site_directory)
     players = Players(archive_path)
     id_lookups = RateLimit(ID_LOOKUPS_PER_MINUTE)
@@ -169,9 +181,18 @@ def create_app(archive_path: Path, site_directory: Path) -> FastAPI:
             headers |= {"Content-Encoding": "gzip"}
         return FileResponse(path, media_type=media_type, headers=headers)
 
-    @app.get("/")
     def page() -> Response:
         return FileResponse(WEB_ROOT / "index.html")
+
+    for address in _PAGES:
+        app.add_api_route(address, page, methods=["GET"])
+
+    @app.exception_handler(404)
+    async def not_found(request: Request, exc: Exception) -> Response:
+        if request.url.path.startswith(("/api/", "/data/", "/static/")):
+            return _error(404, "Not found.")
+        # The site says so itself, with its menu
+        return FileResponse(WEB_ROOT / "index.html", status_code=404)
 
     app.mount("/static", StaticFiles(directory=WEB_ROOT / "static"), name="static")
     return app

@@ -121,7 +121,7 @@ export const countOverMaximum = (results, eventOf) =>
   results.filter((result) => isOverMaximum(result.trophies, eventOf(result))).length;
 
 export const playerLink = (playerNumber, name) =>
-  playerNumber ? h('a', { href: `#player/${playerNumber}` }, name) : name;
+  playerNumber ? h('a', { href: `/player/${playerNumber}` }, name) : name;
 
 // --- Table columns -------------------------------------------------------------------
 
@@ -136,7 +136,7 @@ export const eventColumns = (eventOf) => [
       const event = eventOf(row);
       return [
         eventIcon(event),
-        h('a', { href: `#event/${event.number}` }, event.name),
+        h('a', { href: `/event/${event.number}` }, event.name),
         asterisk(event),
       ];
     },

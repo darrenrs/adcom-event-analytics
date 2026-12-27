@@ -6,7 +6,7 @@ function isContent(child) {
   return child != null && child !== false;
 }
 
-// h('a', {href: '#home', onclick() {}}, 'Home', ...) makes an element. Attributes that are
+// h('a', {href: '/events', onclick() {}}, 'Events', ...) makes an element. Attributes that are
 // null or false are left out, and content can be nested lists.
 export function h(tag, attributes = {}, ...content) {
   const element = document.createElement(tag);

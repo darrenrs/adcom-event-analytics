@@ -374,6 +374,22 @@ class AnalyticsTests(unittest.TestCase):
         for method in ("put", "delete"):
             self.assertEqual(getattr(client, method)("/api/site").status_code, 405)
 
+    def test_every_page_has_its_own_address(self) -> None:
+        client = self.client()
+        home = client.get("/").text
+        links = re.findall(r'<a href="(/[^"]*)"', home)
+        self.assertEqual(links, ["/", "/events", "/history", "/aggregate"])
+        for path in (*links, "/event/436", "/history/7", "/player/7"):
+            page = client.get(path)
+            self.assertEqual((page.status_code, page.text), (200, home), path)
+        # Unknown addresses still open the site, which says that there is no such page
+        for path in ("/nothing", "/events/", "/event/x", "/player", "/player/7/x"):
+            page = client.get(path)
+            self.assertEqual((page.status_code, page.text), (404, home), path)
+        for path in ("/api/nothing", "/data/a/b", "/static/js/nothing.js"):
+            page = client.get(path)
+            self.assertEqual((page.status_code, page.json()), (404, {"error": "Not found."}))
+
     def test_moments_are_utc(self) -> None:
         self.assertEqual(
             datetime.fromisoformat(self.updated_event()["start"]), game.FIRST_START.astimezone(UTC)

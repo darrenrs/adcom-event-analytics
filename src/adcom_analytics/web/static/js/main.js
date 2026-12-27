@@ -1,5 +1,6 @@
-// Chooses the page for the address after #, and runs the parts that every page has.
+// Chooses the page for the address, and runs the parts that every page has.
 
+import { openLinksHere } from './address.js';
 import { LoadError, loadSite } from './data.js';
 import { $, h } from './dom.js';
 import { aggregatePage } from './pages/aggregate.js';
@@ -18,24 +19,31 @@ function show(content) {
   window.scrollTo(0, 0);
 }
 
-// The page, and the tab it belongs to
-function pageFor(name, id) {
-  if (name === 'events') return [allEventsPage, 'events'];
-  if (name === 'event') return [() => eventPage(id), 'events'];
-  if (name === 'history') return [() => historyPage(id, show), 'history'];
-  if (name === 'player' && id) return [() => playerPage(id), 'aggregate'];
-  if (name === 'aggregate') return [aggregatePage, 'aggregate'];
-  return [homePage, 'home'];
+// The page, and the tab it belongs to. website.py has the same list of addresses
+function pageFor(path) {
+  if (path === '/') return [homePage, '/'];
+  if (path === '/events') return [allEventsPage, '/events'];
+  if (path === '/history') return [() => historyPage(null, show), '/history'];
+  if (path === '/aggregate') return [aggregatePage, '/aggregate'];
+  const [, name, digits] = path.match(/^\/(event|history|player)\/(\d+)$/) ?? [];
+  const id = Number(digits);
+  if (name === 'event') return [() => eventPage(id), '/events'];
+  if (name === 'history') return [() => historyPage(id, show), '/history'];
+  if (name === 'player') return [() => playerPage(id), '/aggregate'];
+  return [missingPage, null];
+}
+
+function missingPage() {
+  throw new LoadError('There is no page at this address.');
 }
 
 let latest = 0;
 
 async function openPage() {
   const request = ++latest;
-  const [name, id] = location.hash.slice(1).split('/');
-  const [page, tab] = pageFor(name, Number(id) || null);
+  const [page, tab] = pageFor(location.pathname);
   document.querySelectorAll('nav a').forEach((link) => {
-    if (link.hash === `#${tab}`) link.setAttribute('aria-current', 'page');
+    if (link.pathname === tab) link.setAttribute('aria-current', 'page');
     else link.removeAttribute('aria-current');
   });
   let content;
@@ -54,7 +62,8 @@ async function openPage() {
   if (request === latest) show(content);
 }
 
-window.addEventListener('hashchange', openPage);
+window.addEventListener('popstate', openPage);
+openLinksHere();
 openPage();
 
 // --- Theme ---------------------------------------------------------------------------

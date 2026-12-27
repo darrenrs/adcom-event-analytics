@@ -1,5 +1,11 @@
 import { barChart, joinTimeGrid } from '../charts.js';
-import { eventByNumber, getYourself, loadEventDetails, loadEventTable } from '../data.js';
+import {
+  LoadError,
+  eventByNumber,
+  getYourself,
+  loadEventDetails,
+  loadEventTable,
+} from '../data.js';
 import { $, h } from '../dom.js';
 import { eventTimes, figure, moment, number, ordinal, percent } from '../format.js';
 import {
@@ -35,11 +41,10 @@ import {
   playerName,
 } from '../rules.js';
 import { countOf, field, select, table } from '../table.js';
-import { homePage } from './home.js';
 
 export async function eventPage(eventNumber) {
   const event = eventByNumber(eventNumber);
-  if (!event) return homePage();
+  if (!event) throw new LoadError('There is no event with this number.');
   const top = [title(event), facts(event)];
   if (!event.table) return top;
   const [details, results] = await Promise.all([

@@ -18,7 +18,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from adcom_analytics.players import Players, clean_playfab_id
-from adcom_analytics.site_data import SiteData
+from adcom_analytics.site_data import FAVICON_NAME, SiteData
 
 
 WEB_ROOT = Path(__file__).parent / "web"
@@ -44,7 +44,7 @@ _MEDIA_TYPES = {
 _HEADERS = {
     # Tables and charts set sizes and colors in style attributes
     "Content-Security-Policy": (
-        "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; "
+        "default-src 'self'; img-src 'self'; style-src 'self' 'unsafe-inline'; "
         "object-src 'none'; base-uri 'none'; form-action 'self'; "
         "frame-ancestors 'none'"
     ),
@@ -180,6 +180,11 @@ def create_app(archive_path: Path, site_directory: Path) -> FastAPI:
                 )
             headers |= {"Content-Encoding": "gzip"}
         return FileResponse(path, media_type=media_type, headers=headers)
+
+    @app.get("/favicon.png")
+    def favicon() -> Response:
+        path = site_directory / FAVICON_NAME
+        return FileResponse(path) if path.is_file() else _error(404, "Not found.")
 
     def page() -> Response:
         return FileResponse(WEB_ROOT / "index.html")

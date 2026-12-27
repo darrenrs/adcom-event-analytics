@@ -20,7 +20,7 @@ from typing import Any
 
 from adcom_analytics import event_files
 from adcom_analytics.archive import Event, load_events, open_archive
-from adcom_analytics.icons import build_icons
+from adcom_analytics.icons import build_favicon, build_icons
 from adcom_analytics.totals import (
     aggregate_statistics,
     event_counts,
@@ -33,8 +33,9 @@ from adcom_archive.timestamps import format_timestamp
 
 
 INDEX_NAME = "site.json"
-# Raise this when build_icons changes
-_ICON_FORMAT = 1
+FAVICON_NAME = "favicon.png"
+# Raise this when icons.py changes
+_ICON_FORMAT = 2
 # Someone may still have the page open with the names of replaced files
 _KEEP_REPLACED_SECONDS = 24 * 3600
 
@@ -68,6 +69,9 @@ class SiteData:
         names, event_icons, player_icons = build_icons(assets)
         names["eventIcons"] = self._save("event-icons", "webp", event_icons)
         names["playerIcons"] = self._save("player-icons", "webp", player_icons)
+        favicon = build_favicon(assets)
+        if favicon is not None:
+            _write(self.directory / FAVICON_NAME, favicon)
         _write(
             self.directory / "icons.json",
             _json({"madeFrom": wanted, "names": names}),
@@ -132,6 +136,7 @@ class SiteData:
                             "topBracketScores",
                             "neverMissed",
                             "accounts",
+                            "eventsPlayed",
                             "retention",
                         )
                     }

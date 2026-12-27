@@ -29,7 +29,7 @@ from adcom_archive.timestamps import format_timestamp
 
 
 # Raise this when a change here or in rules.py can alter a total
-FORMAT = 1
+FORMAT = 2
 _BUILDING_NAME = "players-building.sqlite"
 
 _SCHEMA = """
@@ -48,6 +48,8 @@ CREATE TABLE player (
     overMaximum INTEGER NOT NULL,
     -- Events that count towards perfect attendance
     attendance INTEGER NOT NULL,
+    -- Events that every player's result was saved for
+    completeEvents INTEGER NOT NULL,
     -- One bit for each quarter with at least one event played
     quarters INTEGER NOT NULL
 ) STRICT, WITHOUT ROWID;
@@ -59,7 +61,8 @@ CREATE TABLE included_event (
     fingerprint TEXT NOT NULL,
     players INTEGER NOT NULL,
     results INTEGER NOT NULL,
-    countsForAttendance INTEGER NOT NULL
+    countsForAttendance INTEGER NOT NULL,
+    hasEveryPlayer INTEGER NOT NULL
 ) STRICT;
 
 -- The lowest number among the accounts created in each quarter
@@ -198,7 +201,8 @@ def _add_event(
         event.start.date().isoformat() >= ATTENDANCE_STARTS
         and event.key not in NOT_FOR_ATTENDANCE
     )
-    quarter = 1 << quarter_of(event.start) if event.has_every_player else 0
+    complete = int(event.has_every_player)
+    quarter = 1 << quarter_of(event.start) if complete else 0
     players = results = 0
 
     def rows() -> Iterable[tuple]:
@@ -229,8 +233,8 @@ def _add_event(
             f"""
             INSERT INTO player (
                 playerId, number, events, trophies, {best}, overMaximum,
-                attendance, quarters
-            ) VALUES (?1, ?2, 1, ?3, ?4, ?5, {attendance}, {quarter})
+                attendance, completeEvents, quarters
+            ) VALUES (?1, ?2, 1, ?3, ?4, ?5, {attendance}, {complete}, {quarter})
             ON CONFLICT (playerId) DO UPDATE SET
                 number = max(
                     coalesce(number, excluded.number),
@@ -244,6 +248,7 @@ def _add_event(
                 ),
                 overMaximum = overMaximum + excluded.overMaximum,
                 attendance = attendance + excluded.attendance,
+                completeEvents = completeEvents + excluded.completeEvents,
                 quarters = quarters | excluded.quarters
             """,
             rows(),
@@ -270,8 +275,8 @@ def _add_event(
                 (quarter_of(datetime(year, month, 1)), number),
             )
         totals.execute(
-            "INSERT INTO included_event VALUES (?, ?, ?, ?, ?)",
-            (event.key, _fingerprint(event), players, results, attendance),
+            "INSERT INTO included_event VALUES (?, ?, ?, ?, ?, ?)",
+            (event.key, _fingerprint(event), players, results, attendance, complete),
         )
 
 
@@ -342,12 +347,33 @@ def aggregate_statistics(totals: sqlite3.Connection) -> dict[str, Any]:
             WHERE attendance = (SELECT sum(countsForAttendance) FROM included_event)
             """
         ).fetchone()[0],
+        "eventsPlayed": _events_played(totals),
         "retention": _retention(totals),
     }
 
 
 def _highest_number(totals: sqlite3.Connection) -> int:
     return totals.execute("SELECT max(number) FROM player").fetchone()[0] or 0
+
+
+def _events_played(totals: sqlite3.Connection) -> dict[str, Any]:
+    """How many players played each number of events.
+
+    Events with missing players are left out for everyone. Otherwise, players of 2025
+    would seem to have played less than they did.
+    """
+
+    events = totals.execute(
+        "SELECT total(hasEveryPlayer) FROM included_event"
+    ).fetchone()[0]
+    players = dict(
+        totals.execute("SELECT completeEvents, count(*) FROM player GROUP BY 1")
+    )
+    # Starts with the players of one event
+    return {
+        "events": int(events),
+        "players": [players.get(count, 0) for count in range(1, int(events) + 1)],
+    }
 
 
 def _retention(totals: sqlite3.Connection) -> dict[str, Any]:

@@ -9,6 +9,7 @@ import struct
 import tempfile
 import unittest
 from array import array
+from collections import Counter
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -135,6 +136,21 @@ class AnalyticsTests(unittest.TestCase):
             aggregate["neverMissed"], sum(events == 3 for events, _ in expected.values())
         )
         self.assertEqual(aggregate["accounts"], max(row[1] or 0 for row in rows))
+
+    def test_events_with_missing_players_are_not_counted_as_played(self) -> None:
+        self.add_events(1, 2, 3)
+        self.connection.execute(
+            "UPDATE lte SET ingestMethod = 'missingArchived', "
+            "ingestFilePath = NULL, ingestFileSha256 = NULL WHERE lteKey = 2"
+        )
+        self.connection.commit()
+        self.update()
+        played = Counter(row["id"] for key in (1, 3) for row in game.results(key))
+        expected = Counter(played.values())
+        aggregate = json.loads(self.read(self.site.index()["aggregate"]))
+        self.assertEqual(
+            aggregate["eventsPlayed"], {"events": 2, "players": [expected[1], expected[2]]}
+        )
 
     def test_adding_events_one_at_a_time_equals_a_rebuild(self) -> None:
         other = SiteData(self.root / "other")
@@ -372,6 +388,9 @@ class AnalyticsTests(unittest.TestCase):
         self.assertEqual(page.headers["cache-control"], "no-cache")
         for link in re.findall(r'(?:src|href)="(/static/[^"]+)"', page.text):
             self.assertEqual(client.get(link).status_code, 200, link)
+        self.assertEqual(client.get("/favicon.png").status_code, 404)
+        (self.site.directory / "favicon.png").write_bytes(b"podium")
+        self.assertEqual(client.get("/favicon.png").content, b"podium")
         for method in ("put", "delete"):
             self.assertEqual(getattr(client, method)("/api/site").status_code, 405)
 

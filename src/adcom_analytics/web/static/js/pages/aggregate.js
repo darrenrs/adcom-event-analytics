@@ -1,7 +1,8 @@
 // Totals across events. Only ones that the missing archived results cannot change much.
 
+import { barChart } from '../charts.js';
 import { loadAggregate } from '../data.js';
-import { h, muted } from '../dom.js';
+import { h } from '../dom.js';
 import { figure, number } from '../format.js';
 import { heading, note, playerLink, statistics } from '../parts.js';
 import { playerName } from '../rules.js';
@@ -89,6 +90,27 @@ function retentionTable({ quarters, rows }) {
   );
 }
 
+// The lowest number of events in each bar
+const EVENTS_PLAYED_STEPS = [1, 2, 3, 5, 10, 25, 50, 100, 200, 300];
+
+function eventsPlayedChart({ events, players }) {
+  const steps = EVENTS_PLAYED_STEPS.filter((step) => step <= events);
+  const bins = steps.map((from, i) => {
+    const to = (steps[i + 1] ?? events + 1) - 1;
+    return {
+      count: players.slice(from - 1, to).reduce((a, b) => a + b, 0),
+      tick: number(from),
+      tickAtEdge: true,
+      label: () => [
+        figure(from === to ? number(from) : `${number(from)}–${number(to)}`),
+        to === 1 ? ' event' : ' events',
+      ],
+    };
+  });
+  const total = players.reduce((a, b) => a + b, 0);
+  return barChart('Events played', bins, `${number(total)} players.`);
+}
+
 export async function aggregatePage() {
   const data = await loadAggregate();
   const bracketRows = data.topBracketScores.map((row) => ({
@@ -131,11 +153,23 @@ export async function aggregatePage() {
         [
           number(data.neverMissed),
           ' ',
-          muted(`${((data.neverMissed / data.accounts) * 100).toFixed(5)}%`),
+          h(
+            'span',
+            { class: 'mu of' },
+            `${((data.neverMissed / data.accounts) * 100).toFixed(5)}%`,
+            h('span', {}, ' of the game’s entire playerbase'),
+          ),
         ],
       ],
     ]),
     note('Since the full rollout of the modern leaderboards on August 30, 2022.'),
+    heading('Events Played'),
+    note(
+      'How many events each player has played, for everyone with at least one. Only the ',
+      figure(number(data.eventsPlayed.events)),
+      ' events with every player’s result are counted, so the missing results of 2025 and early 2026 do not make anyone look less active.',
+    ),
+    eventsPlayedChart(data.eventsPlayed),
     heading('Player Retention'),
     note(
       'Accounts created in each quarter, and the share of them who played at least one event in that quarter and each later one. Most accounts never play an event. The first row includes everyone who was already playing, and 2026 Q1 only counts events from February on.',

@@ -19,6 +19,7 @@ from adcom_archive.asset_server import AssetServer, AssetServerError
 # Icons are shown at 22 pixels, and need twice that on sharp screens
 ICON_SIZE = 44
 PLAYER_ICON_COLUMNS = 12
+FAVICON_SIZE = 96
 
 # The game has no text for these. Most were named by looking at the picture
 _NAMES = {
@@ -109,6 +110,23 @@ def build_icons(assets: AssetServer) -> tuple[dict[str, Any], bytes, bytes]:
             assets.file,
         ),
     )
+
+
+def build_favicon(assets: AssetServer) -> bytes | None:
+    """The game's golden podium, in the middle of a square."""
+
+    size = FAVICON_SIZE
+    try:
+        picture = assets.file("common/leaderboard/leaderboard-segment.png")
+        podium = Image.open(io.BytesIO(picture)).convert("RGBA")
+    except (AssetServerError, OSError):
+        return None
+    podium.thumbnail((size, size), Image.Resampling.LANCZOS)
+    square = Image.new("RGBA", (size, size))
+    square.paste(podium, ((size - podium.width) // 2, (size - podium.height) // 2))
+    output = io.BytesIO()
+    square.save(output, "PNG", optimize=True)
+    return output.getvalue()
 
 
 def _player_icon_name(

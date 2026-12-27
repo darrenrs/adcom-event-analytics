@@ -242,6 +242,7 @@ class ImportServiceTests(unittest.TestCase):
         self.now += timedelta(hours=1)
         self.service.run_once()
         self.assertIsNotNone(self.read("events")["icons"])
+        self.assertTrue((self.site.directory / "favicon.png").is_file())
         self.assertGreater(self.events()[1]["maximum"], 0)
 
     def test_failed_details_are_an_error_until_they_work(self) -> None:

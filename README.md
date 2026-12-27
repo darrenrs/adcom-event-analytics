@@ -87,7 +87,7 @@ It can be stopped at any moment and continues where it left off. An event that f
 To run both in Docker, fill in the last part of `.env` and start them:
 
 ```bash
-docker compose up -d --build
+COMMIT_HASH=$(git rev-parse --short=7 HEAD) docker compose up -d --build
 ```
 
 ### Code

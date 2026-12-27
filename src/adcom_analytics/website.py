@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import gzip
 import ipaddress
+import os
 import re
+import subprocess
 import time
 from collections import deque
 from collections.abc import Callable
@@ -13,7 +15,7 @@ from typing import Any
 
 from fastapi import FastAPI, Request, Response
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -52,6 +54,23 @@ _HEADERS = {
     "Referrer-Policy": "same-origin",
     "X-Content-Type-Options": "nosniff",
 }
+
+
+def commit_id() -> str | None:
+    """The version of the code. Docker is told, because its image has no repository."""
+
+    commit = os.environ.get("COMMIT_HASH", "")
+    if not commit:
+        try:
+            commit = subprocess.run(
+                ["git", "-C", WEB_ROOT, "rev-parse", "--short=7", "HEAD"],
+                capture_output=True,
+                text=True,
+                check=True,
+            ).stdout.strip()
+        except (OSError, subprocess.CalledProcessError):
+            return None
+    return commit if re.fullmatch(r"[0-9a-f]{7,40}", commit) else None
 
 
 class PlayerLookup(BaseModel):
@@ -197,18 +216,22 @@ def create_app(
         path = site_directory / FAVICON_NAME
         return FileResponse(path) if path.is_file() else _error(404, "Not found.")
 
-    def page() -> Response:
-        return FileResponse(WEB_ROOT / "index.html")
+    commit = commit_id()
+
+    def page(status_code: int = 200) -> Response:
+        html = (WEB_ROOT / "index.html").read_text(encoding="utf-8")
+        text = f'<span class="f">{commit}</span> •' if commit else ""
+        return HTMLResponse(html.replace("<!-- commit -->", text), status_code)
 
     for address in _PAGES:
-        app.add_api_route(address, page, methods=["GET"])
+        app.add_api_route(address, lambda: page(), methods=["GET"])
 
     @app.exception_handler(404)
     async def not_found(request: Request, exc: Exception) -> Response:
         if request.url.path.startswith(("/api/", "/data/", "/static/")):
             return _error(404, "Not found.")
         # The site says so itself, with its menu
-        return FileResponse(WEB_ROOT / "index.html", status_code=404)
+        return page(404)
 
     app.mount("/static", StaticFiles(directory=WEB_ROOT / "static"), name="static")
     return app

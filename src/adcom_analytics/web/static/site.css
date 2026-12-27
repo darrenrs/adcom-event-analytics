@@ -1103,6 +1103,10 @@ footer div {
   margin-top: 4px;
 }
 
+footer .f {
+  font-size: 12px;
+}
+
 .et {
   white-space: nowrap;
   flex: none;

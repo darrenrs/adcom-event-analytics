@@ -1,6 +1,9 @@
 # The folders are mounted under the same paths as on the server, so .env fits both
 x-container: &container
-  build: .
+  build:
+    context: .
+    args:
+      COMMIT_HASH: ${COMMIT_HASH:-}
   image: adcom-event-analytics
   user: "${ADCOM_CONTAINER_USER:-1000:1000}"
   networks:

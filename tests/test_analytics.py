@@ -371,6 +371,17 @@ class AnalyticsTests(unittest.TestCase):
 
         self.assertEqual(self.client().get("/api/status").json(), {"daemon": "stopped"})
 
+    def test_the_commit_is_shown_on_every_page(self) -> None:
+        with patch.dict("os.environ", COMMIT_HASH="abc1234"):
+            client = self.client()
+        for address, status in (("/", 200), ("/event/1", 200), ("/nothing", 404)):
+            answer = client.get(address)
+            self.assertEqual(answer.status_code, status)
+            self.assertIn("text/html", answer.headers["content-type"])
+            self.assertIn('<span class="f">abc1234</span> •', answer.text)
+        with patch.dict("os.environ", COMMIT_HASH="<b>"):
+            self.assertNotIn('class="f"', self.client().get("/").text)
+
     def test_playfab_ids_are_never_shown(self) -> None:
         self.add_events(1, 2)
         self.update()

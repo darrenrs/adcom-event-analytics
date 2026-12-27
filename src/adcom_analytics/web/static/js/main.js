@@ -1,7 +1,7 @@
 // Chooses the page for the address, and runs the parts that every page has.
 
 import { openLinksHere } from './address.js';
-import { LoadError, loadSite } from './data.js';
+import { LoadError, loadDaemonStatus, loadSite } from './data.js';
 import { $, h } from './dom.js';
 import { aggregatePage } from './pages/aggregate.js';
 import { allEventsPage } from './pages/all-events.js';
@@ -65,6 +65,20 @@ async function openPage() {
 window.addEventListener('popstate', openPage);
 openLinksHere();
 openPage();
+
+// --- Whether the services that save and import results are running --------------------
+
+async function showStatus() {
+  if (document.hidden) return;
+  const daemon = await loadDaemonStatus().catch(() => null);
+  $('#status').replaceChildren(
+    ...(daemon ? ['Daemon: ', h('span', { class: daemon }, daemon)] : []),
+  );
+}
+
+showStatus();
+setInterval(showStatus, 60_000);
+document.addEventListener('visibilitychange', showStatus);
 
 // --- Tooltips: any element with data-tip ---------------------------------------------
 

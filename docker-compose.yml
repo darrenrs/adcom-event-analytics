@@ -24,9 +24,17 @@ services:
     environment:
       ADCOM_DATABASE_PATH: ${ADCOM_DATABASE_PATH}
       ADCOM_SITE_DATA_DIRECTORY: ${ADCOM_SITE_DATA_DIRECTORY}
+      ADCOM_CAPTURE_LOCK_PATH: ${ADCOM_CAPTURE_LOCK_PATH}
     volumes:
       - ${ADCOM_DATABASE_DIRECTORY}:${ADCOM_DATABASE_DIRECTORY}:ro
       - ${ADCOM_SITE_DATA_DIRECTORY}:${ADCOM_SITE_DATA_DIRECTORY}:ro
+      - type: bind
+        source: ${ADCOM_CAPTURE_LOCK_PATH}
+        target: ${ADCOM_CAPTURE_LOCK_PATH}
+        read_only: true
+        bind:
+          # Otherwise Docker makes a folder there, and the capture service cannot start
+          create_host_path: false
     mem_limit: 512m
 
   import-service:

@@ -108,6 +108,10 @@ class Config:
     def assets_url(self) -> str:
         return self.values.get("ADCOM_ASSETS_URL") or "http://localhost:3002"
 
+    def capture_lock_path(self) -> Path | None:
+        value = self.values.get("ADCOM_CAPTURE_LOCK_PATH")
+        return _absolute_path(value, "ADCOM_CAPTURE_LOCK_PATH") if value else None
+
     def site_data_directory(self) -> Path:
         return _absolute_path(
             self._required("ADCOM_SITE_DATA_DIRECTORY"), "ADCOM_SITE_DATA_DIRECTORY"

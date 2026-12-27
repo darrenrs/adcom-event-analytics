@@ -17,6 +17,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
+from adcom_analytics.daemons import IMPORT_LOCK_NAME, Daemons
 from adcom_analytics.players import Players, clean_playfab_id
 from adcom_analytics.site_data import FAVICON_NAME, SiteData
 
@@ -100,12 +101,15 @@ def visitor_of(request: Request) -> str:
     return str(parsed)
 
 
-def create_app(archive_path: Path, site_directory: Path) -> FastAPI:
+def create_app(
+    archive_path: Path, site_directory: Path, capture_lock_path: Path
+) -> FastAPI:
     app = FastAPI(
         docs_url=None, redoc_url=None, openapi_url=None, redirect_slashes=False
     )
     site = SiteData(site_directory)
     players = Players(archive_path)
+    daemons = Daemons([capture_lock_path, site_directory / IMPORT_LOCK_NAME])
     id_lookups = RateLimit(ID_LOOKUPS_PER_MINUTE)
     player_pages = RateLimit(PLAYER_PAGES_PER_MINUTE)
 
@@ -138,6 +142,13 @@ def create_app(archive_path: Path, site_directory: Path) -> FastAPI:
         if not index:
             return _error(503, "The statistics are not ready yet.")
         return JSONResponse({key: index[key] for key in ("events", "aggregate")})
+
+    @app.get("/api/status")
+    def status() -> Response:
+        return JSONResponse(
+            {"daemon": "running" if daemons.are_running() else "stopped"},
+            headers={"Cache-Control": "no-store"},
+        )
 
     @app.post("/api/player")
     def player_by_id(lookup: PlayerLookup, request: Request) -> Response:

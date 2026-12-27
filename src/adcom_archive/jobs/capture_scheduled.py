@@ -409,11 +409,17 @@ def _validate_output_directory(path: Path) -> None:
         )
 
 
-@contextmanager
-def scheduled_capture_process_lock(database_path: Path) -> Iterator[None]:
-    lock_path = database_path.absolute().with_name(
+def scheduled_capture_lock_path(database_path: Path) -> Path:
+    """The file that the capture service keeps locked while it runs."""
+
+    return database_path.absolute().with_name(
         database_path.name + ".scheduled-capture.lock"
     )
+
+
+@contextmanager
+def scheduled_capture_process_lock(database_path: Path) -> Iterator[None]:
+    lock_path = scheduled_capture_lock_path(database_path)
     try:
         lock_file = lock_path.open("a+b")
     except OSError as exc:

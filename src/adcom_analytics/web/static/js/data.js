@@ -50,6 +50,9 @@ export async function loadSite() {
   checkedAt = Date.now();
 }
 
+export const loadDaemonStatus = async () =>
+  (await (await request('/api/status')).json()).daemon;
+
 function useEvents(data) {
   eventsByNumber.clear();
   const icons = data.icons ?? { events: [], players: [], playerColumns: 1 };

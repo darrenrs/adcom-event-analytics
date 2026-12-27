@@ -102,6 +102,7 @@ docker compose up -d --build
 | `site_data.py` | Builds all files and publishes them together |
 | `players.py`, `website.py` | One player's results, and the web server |
 | `import_service.py` | The steps after an event |
+| `daemons.py` | Whether the capture and import services are running, shown at the top of the site |
 | `web/` | The pages, in plain HTML, CSS and JavaScript without a build step |
 
 ## Tests

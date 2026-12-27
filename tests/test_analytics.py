@@ -20,10 +20,16 @@ from fastapi.testclient import TestClient
 import analytics_fixtures as game
 from adcom_analytics import rules, site_data, totals
 from adcom_analytics.archive import load_events, open_archive
+from adcom_analytics.daemons import CHECK_AGAIN_AFTER_SECONDS, Daemons
+from adcom_analytics.import_service import _only_one
 from adcom_analytics.players import clean_playfab_id
 from adcom_analytics.site_data import SiteData
 from adcom_analytics.website import RateLimit, create_app
 from adcom_archive.database import connect_database, initialize_database
+from adcom_archive.jobs.capture_scheduled import (
+    scheduled_capture_lock_path,
+    scheduled_capture_process_lock,
+)
 from adcom_archive.jobs.import_json import ingest_json_files
 from adcom_archive.shortboards import save_shortboard_places
 from adcom_archive.timestamps import format_timestamp
@@ -308,7 +314,11 @@ class AnalyticsTests(unittest.TestCase):
     # --- Website ---------------------------------------------------------------------
 
     def client(self, **options: Any) -> TestClient:
-        app = create_app(self.archive_path, self.site.directory)
+        app = create_app(
+            self.archive_path,
+            self.site.directory,
+            scheduled_capture_lock_path(self.archive_path),
+        )
         return TestClient(app, client=("127.0.0.1", 1), **options)
 
     def test_a_player_is_found_by_id_and_by_number(self) -> None:
@@ -336,6 +346,30 @@ class AnalyticsTests(unittest.TestCase):
             self.assertFalse(answer.json()["link"])
         self.assertEqual(client.get(f"/api/player/{game.FIRST_NUMBER + 2}").status_code, 404)
         self.assertEqual(client.get("/api/player/99999999999999999999").status_code, 404)
+
+    def test_status_is_running_only_while_both_services_run(self) -> None:
+        capture_lock = scheduled_capture_lock_path(self.archive_path)
+        import_lock = self.root / "import.lock"
+        now = 0.0
+        daemons = Daemons([capture_lock, import_lock], clock=lambda: now)
+
+        def after_a_while() -> bool:
+            nonlocal now
+            now += CHECK_AGAIN_AFTER_SECONDS
+            return daemons.are_running()
+
+        self.assertFalse(after_a_while())  # They never ran
+        with scheduled_capture_process_lock(self.archive_path):
+            self.assertFalse(after_a_while())
+            with _only_one(import_lock):
+                self.assertTrue(after_a_while())
+            self.assertFalse(after_a_while())
+        self.assertFalse(after_a_while())
+        # The check itself keeps nothing locked
+        with scheduled_capture_process_lock(self.archive_path), _only_one(import_lock):
+            self.assertTrue(after_a_while())
+
+        self.assertEqual(self.client().get("/api/status").json(), {"daemon": "stopped"})
 
     def test_playfab_ids_are_never_shown(self) -> None:
         self.add_events(1, 2)

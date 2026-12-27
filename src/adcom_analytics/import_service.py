@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any
 
 from adcom_analytics.archive import load_events
+from adcom_analytics.daemons import IMPORT_LOCK_NAME
 from adcom_analytics.rules import player_name
 from adcom_analytics.site_data import SiteData
 from adcom_archive.asset_server import AssetServer, AssetServerError, AssetStatus
@@ -365,7 +366,7 @@ def run_import_service(config: Config) -> None:
 
     try:
         with (
-            _only_one(site.directory / "import-service.lock"),
+            _only_one(site.directory / IMPORT_LOCK_NAME),
             AssetServer(config.assets_url()) as assets,
         ):
             service = ImportService(

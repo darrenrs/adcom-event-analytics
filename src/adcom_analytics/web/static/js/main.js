@@ -66,16 +66,6 @@ window.addEventListener('popstate', openPage);
 openLinksHere();
 openPage();
 
-// --- Theme ---------------------------------------------------------------------------
-
-$('#theme').addEventListener('click', () => {
-  const root = document.documentElement;
-  const isDark = root.dataset.t
-    ? root.dataset.t === 'dark'
-    : matchMedia('(prefers-color-scheme: dark)').matches;
-  root.dataset.t = isDark ? 'light' : 'dark';
-});
-
 // --- Tooltips: any element with data-tip ---------------------------------------------
 
 const tip = $('#tip');

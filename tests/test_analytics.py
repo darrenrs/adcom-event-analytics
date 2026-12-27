@@ -134,6 +134,7 @@ class AnalyticsTests(unittest.TestCase):
         self.assertEqual(
             aggregate["neverMissed"], sum(events == 3 for events, _ in expected.values())
         )
+        self.assertEqual(aggregate["accounts"], max(row[1] or 0 for row in rows))
 
     def test_adding_events_one_at_a_time_equals_a_rebuild(self) -> None:
         other = SiteData(self.root / "other")

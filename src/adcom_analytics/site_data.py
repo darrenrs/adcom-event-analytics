@@ -131,6 +131,7 @@ class SiteData:
                             "topTrophies",
                             "topBracketScores",
                             "neverMissed",
+                            "accounts",
                             "retention",
                         )
                     }

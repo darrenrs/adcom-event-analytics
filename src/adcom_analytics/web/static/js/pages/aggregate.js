@@ -1,6 +1,6 @@
 // Totals across events. Only ones that the missing archived results cannot change much.
 
-import { loadAggregate, site } from '../data.js';
+import { loadAggregate } from '../data.js';
 import { h, muted } from '../dom.js';
 import { figure, number } from '../format.js';
 import { heading, note, playerLink, statistics } from '../parts.js';
@@ -131,7 +131,7 @@ export async function aggregatePage() {
         [
           number(data.neverMissed),
           ' ',
-          muted(`${((data.neverMissed / site.uniquePlayers) * 100).toFixed(5)}%`),
+          muted(`${((data.neverMissed / data.accounts) * 100).toFixed(5)}%`),
         ],
       ],
     ]),

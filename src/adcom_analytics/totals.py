@@ -315,6 +315,8 @@ def aggregate_statistics(totals: sqlite3.Connection) -> dict[str, Any]:
     best_sum = " + ".join(_BEST)
     return {
         "uniquePlayers": totals.execute("SELECT count(*) FROM player").fetchone()[0],
+        # Every account has a number, also the many that never played an event
+        "accounts": _highest_number(totals),
         "topTrophies": [
             {**player(row), "trophies": row["trophies"]}
             for row in totals.execute(
@@ -344,6 +346,10 @@ def aggregate_statistics(totals: sqlite3.Connection) -> dict[str, Any]:
     }
 
 
+def _highest_number(totals: sqlite3.Connection) -> int:
+    return totals.execute("SELECT max(number) FROM player").fetchone()[0] or 0
+
+
 def _retention(totals: sqlite3.Connection) -> dict[str, Any]:
     """Accounts created in each quarter, and how many of them played in later ones.
 
@@ -366,7 +372,7 @@ def _retention(totals: sqlite3.Connection) -> dict[str, Any]:
     # An account created in a later quarter has a higher number, so the lowest number
     # from a quarter on is where the quarter starts
     lowest = dict(totals.execute("SELECT quarter, number FROM quarter_first_number"))
-    top = totals.execute("SELECT max(number) FROM player").fetchone()[0] or 0
+    top = _highest_number(totals)
     starts = {last + 1: top + 1}
     for quarter in range(last, first, -1):
         starts[quarter] = min(starts[quarter + 1], lowest.get(quarter, top + 1))

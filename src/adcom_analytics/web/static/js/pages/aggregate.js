@@ -179,7 +179,11 @@ export async function aggregatePage() {
         ],
       ],
     ]),
-    note('Since the full rollout of the modern leaderboards on August 30, 2022.'),
+    note(
+      'Since the full rollout of the modern leaderboards on ',
+      figure('2022-08-30'),
+      '.',
+    ),
     heading('Player Retention'),
     note(
       'Accounts created in each quarter, and the share of them who played at least one event in that quarter and each later one. Most accounts never play an event. The first row includes everyone who was already playing, and 2026 Q1 only counts events from February on.',

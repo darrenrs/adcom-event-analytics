@@ -536,7 +536,7 @@ tr.ov td a {
   font-weight: 400;
   color: var(--mu);
   position: static;
-  width: 1%;
+  width: 1px;
   padding-right: 28px;
 }
 

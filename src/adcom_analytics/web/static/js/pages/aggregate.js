@@ -110,6 +110,22 @@ function eventsPlayedChart({ events, players }) {
   return barChart('Events played', bins, `${number(total)} players.`);
 }
 
+function eventsPlayedNote({ events, since, isFullYear }) {
+  const fullYearFrom = new Date(since);
+  fullYearFrom.setFullYear(fullYearFrom.getFullYear() + 1);
+  return note(
+    'How many of the ',
+    figure(number(events)),
+    ' events over the past year each player has played (for those who have joined at least one).',
+    !isFullYear &&
+      fullYearFrom > new Date() && [
+        ' Note: Results are truncated at the beginning due to missing data. This will resolve naturally by ',
+        figure(day(fullYearFrom)),
+        '.',
+      ],
+  );
+}
+
 export async function aggregatePage() {
   const data = await loadAggregate();
   const bracketRows = data.topBracketScores.map((row) => ({
@@ -146,16 +162,7 @@ export async function aggregatePage() {
       'Both lists leave out players who have ever scored more trophies than is realistically possible in an event. That limit is shown as “Maximum trophies” on each event’s page. Events with a known issue, marked with a red asterisk, are not checked.',
     ),
     heading('Events Played'),
-    note(
-      'How many events each player has played in the last year, out of ',
-      figure(number(data.eventsPlayed.events)),
-      '. Players with none are left out.',
-      !data.eventsPlayed.isFullYear && [
-        ' Results are only complete again since ',
-        figure(day(new Date(data.eventsPlayed.since))),
-        ', so earlier events are not counted.',
-      ],
-    ),
+    eventsPlayedNote(data.eventsPlayed),
     eventsPlayedChart(data.eventsPlayed),
     statistics([
       [

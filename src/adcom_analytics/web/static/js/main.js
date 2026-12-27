@@ -1,6 +1,6 @@
 // Chooses the page for the address, and runs the parts that every page has.
 
-import { openLinksHere } from './address.js';
+import { openLinksHere, pathOf } from './address.js';
 import { LoadError, loadDaemonStatus, loadSite } from './data.js';
 import { $, h } from './dom.js';
 import { aggregatePage } from './pages/aggregate.js';
@@ -21,15 +21,15 @@ function show(content) {
 
 // The page, and the tab it belongs to. website.py has the same list of addresses
 function pageFor(path) {
-  if (path === '/') return [homePage, '/'];
-  if (path === '/events') return [allEventsPage, '/events'];
-  if (path === '/history') return [() => historyPage(null, show), '/history'];
-  if (path === '/aggregate') return [aggregatePage, '/aggregate'];
-  const [, name, digits] = path.match(/^\/(event|history|player)\/(\d+)$/) ?? [];
+  if (path === '') return [homePage, ''];
+  if (path === 'events') return [allEventsPage, 'events'];
+  if (path === 'history') return [() => historyPage(null, show), 'history'];
+  if (path === 'aggregate') return [aggregatePage, 'aggregate'];
+  const [, name, digits] = path?.match(/^(event|history|player)\/(\d+)$/) ?? [];
   const id = Number(digits);
-  if (name === 'event') return [() => eventPage(id), '/events'];
-  if (name === 'history') return [() => historyPage(id, show), '/history'];
-  if (name === 'player') return [() => playerPage(id), '/aggregate'];
+  if (name === 'event') return [() => eventPage(id), 'events'];
+  if (name === 'history') return [() => historyPage(id, show), 'history'];
+  if (name === 'player') return [() => playerPage(id), 'aggregate'];
   return [missingPage, null];
 }
 
@@ -41,9 +41,9 @@ let latest = 0;
 
 async function openPage() {
   const request = ++latest;
-  const [page, tab] = pageFor(location.pathname);
+  const [page, tab] = pageFor(pathOf(location));
   document.querySelectorAll('nav a').forEach((link) => {
-    if (link.pathname === tab) link.setAttribute('aria-current', 'page');
+    if (pathOf(link) === tab) link.setAttribute('aria-current', 'page');
     else link.removeAttribute('aria-current');
   });
   let content;

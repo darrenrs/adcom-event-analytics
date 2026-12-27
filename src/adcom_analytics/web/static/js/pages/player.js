@@ -1,6 +1,6 @@
 // Your History, found by PlayFab ID, and the same page for any player, by number.
 
-import { goTo } from '../address.js';
+import { goTo, pathOf } from '../address.js';
 import { runningTotalChart } from '../charts.js';
 import { findPlayer, loadPlayer, setYourself, site } from '../data.js';
 import { h, muted } from '../dom.js';
@@ -119,8 +119,8 @@ function lookupForm(showPage) {
           saveId(input.value.trim().toUpperCase());
           setYourself(player);
           // The address only ever has the player's number, never the ID
-          const address = player.link ? `/history/${player.link}` : '/history';
-          if (player.link && location.pathname !== address) goTo(address);
+          const address = player.link ? `history/${player.link}` : 'history';
+          if (player.link && pathOf(location) !== address) goTo(address);
           else showPage(yourHistory(player, showPage));
         } catch (problem) {
           error.textContent = problem.message;
@@ -435,7 +435,7 @@ function eventSquares({ results, archivedEventsKnown }) {
         ]
       : [kind(event) === 'qx' ? 'no record saved' : 'not played'];
     readout.replaceChildren(
-      h('a', { href: `/event/${event.number}` }, event.name),
+      h('a', { href: `event/${event.number}` }, event.name),
       ', ',
       ...eventDays(event),
       ': ',

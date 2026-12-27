@@ -32,7 +32,7 @@ async function request(address, options) {
 // Every file is only downloaded once while the page is open
 function dataFile(name, read) {
   if (!files.has(name)) {
-    const file = request(`/data/${name}`).then(read);
+    const file = request(`data/${name}`).then(read);
     file.catch(() => files.delete(name));
     files.set(name, file);
   }
@@ -44,14 +44,14 @@ const json = (response) => response.json();
 // Loads the list of events, and again if the site has newer data
 export async function loadSite() {
   if (Date.now() - checkedAt < CHECK_AGAIN_AFTER) return;
-  const latest = await (await request('/api/site')).json();
+  const latest = await (await request('api/site')).json();
   if (latest.events !== current.events) useEvents(await dataFile(latest.events, json));
   current = latest;
   checkedAt = Date.now();
 }
 
 export const loadDaemonStatus = async () =>
-  (await (await request('/api/status')).json()).daemon;
+  (await (await request('api/status')).json()).daemon;
 
 function useEvents(data) {
   eventsByNumber.clear();
@@ -170,7 +170,7 @@ function readPlayer(data) {
 
 // The ID is sent in the body, so that it is not part of any address
 export async function findPlayer(playFabId) {
-  const response = await request('/api/player', {
+  const response = await request('api/player', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ playFabId }),
@@ -181,7 +181,7 @@ export async function findPlayer(playFabId) {
 export async function loadPlayer(number) {
   return (
     playersByNumber.get(number) ??
-    readPlayer(await (await request(`/api/player/${number}`)).json())
+    readPlayer(await (await request(`api/player/${number}`)).json())
   );
 }
 

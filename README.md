@@ -90,6 +90,16 @@ To run both in Docker, fill in the last part of `.env` and start them:
 COMMIT_HASH=$(git rev-parse --short=7 HEAD) docker compose up -d --build
 ```
 
+The website works at the root of a domain or in any folder of it, without a setting. For a folder, nginx has to take the folder's name off, which the slash at the end of `proxy_pass` does:
+
+```nginx
+location /adcom-event-analytics/ {
+    proxy_pass http://127.0.0.1:3000/;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+}
+```
+
 ### Code
 
 | Where | What |

@@ -14,6 +14,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
+from urllib.parse import urljoin
 
 from fastapi.testclient import TestClient
 
@@ -24,7 +25,7 @@ from adcom_analytics.daemons import CHECK_AGAIN_AFTER_SECONDS, Daemons
 from adcom_analytics.import_service import _only_one
 from adcom_analytics.players import clean_playfab_id
 from adcom_analytics.site_data import SiteData
-from adcom_analytics.website import RateLimit, create_app
+from adcom_analytics.website import WEB_ROOT, RateLimit, create_app
 from adcom_archive.database import connect_database, initialize_database
 from adcom_archive.jobs.capture_scheduled import (
     scheduled_capture_lock_path,
@@ -454,8 +455,10 @@ class AnalyticsTests(unittest.TestCase):
         page = client.get("/")
         self.assertIn("frame-ancestors 'none'", page.headers["content-security-policy"])
         self.assertEqual(page.headers["cache-control"], "no-cache")
-        for link in re.findall(r'(?:src|href)="(/static/[^"]+)"', page.text):
-            self.assertEqual(client.get(link).status_code, 200, link)
+        links = re.findall(r'(?:src|href)="(static/[^"]+)"', page.text)
+        self.assertIn("static/js/main.js", links)
+        for link in links:
+            self.assertEqual(client.get(f"/{link}").status_code, 200, link)
         self.assertEqual(client.get("/favicon.png").status_code, 404)
         (self.site.directory / "favicon.png").write_bytes(b"podium")
         self.assertEqual(client.get("/favicon.png").content, b"podium")
@@ -464,16 +467,31 @@ class AnalyticsTests(unittest.TestCase):
 
     def test_every_page_has_its_own_address(self) -> None:
         client = self.client()
-        home = client.get("/").text
-        links = re.findall(r'<a href="(/[^"]*)"', home)
-        self.assertEqual(links, ["/", "/events", "/history", "/aggregate"])
-        for path in (*links, "/event/436", "/history/7", "/player/7"):
+        links = re.findall(r'<a href="(?!https:)([^"]*)"', client.get("/").text)
+        self.assertEqual(links, ["./", "events", "history", "aggregate"])
+
+        def open_page(path: str, status: int) -> None:
             page = client.get(path)
-            self.assertEqual((page.status_code, page.text), (200, home), path)
+            self.assertEqual(page.status_code, status, path)
+            self.assertIn('<main id="main">', page.text, path)
+            # Every other address starts from this one, in any folder that nginx uses
+            (base,) = re.findall(r'<base href="([^"]+)" />', page.text)
+            for folder in ("", "/some-folder"):
+                site = f"https://example.com{folder}"
+                self.assertEqual(urljoin(site + path, base), f"{site}/", path)
+
+        for file in WEB_ROOT.rglob("*"):
+            if file.suffix in (".html", ".css", ".js"):
+                text = file.read_text(encoding="utf-8").replace('<base href="/" />', "")
+                self.assertNotRegex(text, r"""(url\(|=["'`]|\(["'`]|: ["'`])/[a-z]""", file)
+
+        for path in ("/", "/events", "/history", "/aggregate"):
+            open_page(path, 200)
+        for path in ("/event/436", "/history/7", "/player/7"):
+            open_page(path, 200)
         # Unknown addresses still open the site, which says that there is no such page
         for path in ("/nothing", "/events/", "/event/x", "/player", "/player/7/x"):
-            page = client.get(path)
-            self.assertEqual((page.status_code, page.text), (404, home), path)
+            open_page(path, 404)
         for path in ("/api/nothing", "/data/a/b", "/static/js/nothing.js"):
             page = client.get(path)
             self.assertEqual((page.status_code, page.json()), (404, {"error": "Not found."}))

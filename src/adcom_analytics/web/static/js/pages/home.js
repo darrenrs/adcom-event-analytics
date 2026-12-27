@@ -61,6 +61,6 @@ export function homePage() {
     playersPerEventChart(events.filter((event) => event.players && event.number !== 7)),
     heading('Recent Events'),
     eventTable(recent).box,
-    h('p', { class: 'all' }, h('a', { href: '/events' }, 'View all events')),
+    h('p', { class: 'all' }, h('a', { href: 'events' }, 'View all events')),
   ];
 }

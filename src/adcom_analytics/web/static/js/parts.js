@@ -12,7 +12,7 @@ export function eventIcon(event, size = 22) {
   const { eventPicture, eventCount } = site.icons;
   const style =
     eventPicture && event.icon != null
-      ? `background:url(/data/${eventPicture}) -${event.icon * size}px 0/${eventCount * size}px ${size}px`
+      ? `background:url(data/${eventPicture}) -${event.icon * size}px 0/${eventCount * size}px ${size}px`
       : null;
   return h('span', { class: 'ei', 'aria-hidden': 'true', style });
 }
@@ -27,7 +27,7 @@ export function playerIcon(avatar) {
   if (playerPicture && index != null) {
     const x = (index % playerColumns) * 22;
     const y = Math.floor(index / playerColumns) * 22;
-    style = `background:url(/data/${playerPicture}) -${x}px -${y}px/${playerColumns * 22}px auto`;
+    style = `background:url(data/${playerPicture}) -${x}px -${y}px/${playerColumns * 22}px auto`;
   }
   return h('span', { class: 'av', 'aria-hidden': 'true', style });
 }
@@ -121,7 +121,7 @@ export const countOverMaximum = (results, eventOf) =>
   results.filter((result) => isOverMaximum(result.trophies, eventOf(result))).length;
 
 export const playerLink = (playerNumber, name) =>
-  playerNumber ? h('a', { href: `/player/${playerNumber}` }, name) : name;
+  playerNumber ? h('a', { href: `player/${playerNumber}` }, name) : name;
 
 // --- Table columns -------------------------------------------------------------------
 
@@ -136,7 +136,7 @@ export const eventColumns = (eventOf) => [
       const event = eventOf(row);
       return [
         eventIcon(event),
-        h('a', { href: `/event/${event.number}` }, event.name),
+        h('a', { href: `event/${event.number}` }, event.name),
         asterisk(event),
       ];
     },

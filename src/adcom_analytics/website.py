@@ -48,7 +48,7 @@ _HEADERS = {
     # Tables and charts set sizes and colors in style attributes
     "Content-Security-Policy": (
         "default-src 'self'; img-src 'self'; style-src 'self' 'unsafe-inline'; "
-        "object-src 'none'; base-uri 'none'; form-action 'self'; "
+        "object-src 'none'; base-uri 'self'; form-action 'self'; "
         "frame-ancestors 'none'"
     ),
     "Referrer-Policy": "same-origin",
@@ -218,20 +218,24 @@ def create_app(
 
     commit = commit_id()
 
-    def page(status_code: int = 200) -> Response:
+    def page(request: Request, status_code: int = 200) -> Response:
         html = (WEB_ROOT / "index.html").read_text(encoding="utf-8")
+        # nginx may keep the site in a folder that this program never sees. The way up to it
+        # from this page is the same in any folder
+        way_up = "../" * (request.url.path.count("/") - 1) or "./"
+        html = html.replace('<base href="/" />', f'<base href="{way_up}" />')
         text = f'<span class="f">{commit}</span> •' if commit else ""
         return HTMLResponse(html.replace("<!-- commit -->", text), status_code)
 
     for address in _PAGES:
-        app.add_api_route(address, lambda: page(), methods=["GET"])
+        app.add_api_route(address, page, methods=["GET"])
 
     @app.exception_handler(404)
     async def not_found(request: Request, exc: Exception) -> Response:
         if request.url.path.startswith(("/api/", "/data/", "/static/")):
             return _error(404, "Not found.")
         # The site says so itself, with its menu
-        return page(404)
+        return page(request, 404)
 
     app.mount("/static", StaticFiles(directory=WEB_ROOT / "static"), name="static")
     return app

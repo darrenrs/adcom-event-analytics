@@ -1,7 +1,7 @@
 // Totals across events. Only ones that the missing archived results cannot change much.
 
 import { barChart } from '../charts.js';
-import { loadAggregate } from '../data.js';
+import { loadAggregate, site } from '../data.js';
 import { h } from '../dom.js';
 import { figure, number } from '../format.js';
 import { heading, note, playerLink, statistics } from '../parts.js';
@@ -90,20 +90,19 @@ function retentionTable({ quarters, rows }) {
   );
 }
 
-// The lowest number of events in each bar
-const EVENTS_PLAYED_STEPS = [1, 2, 3, 5, 10, 25, 50, 100, 200, 300];
+const EVENTS_IN_BAR = 5;
 
 function eventsPlayedChart({ events, players }) {
-  const steps = EVENTS_PLAYED_STEPS.filter((step) => step <= events);
-  const bins = steps.map((from, i) => {
-    const to = (steps[i + 1] ?? events + 1) - 1;
+  const bins = Array.from({ length: Math.ceil(events / EVENTS_IN_BAR) }, (_, i) => {
+    const before = i * EVENTS_IN_BAR;
+    const to = Math.min(events, before + EVENTS_IN_BAR);
     return {
-      count: players.slice(from - 1, to).reduce((a, b) => a + b, 0),
-      tick: number(from),
+      count: players.slice(before, to).reduce((a, b) => a + b, 0),
+      tick: before % 50 === 0 ? number(before) : '',
       tickAtEdge: true,
       label: () => [
-        figure(from === to ? number(from) : `${number(from)}–${number(to)}`),
-        to === 1 ? ' event' : ' events',
+        figure(to === before + 1 ? number(to) : `${number(before + 1)}–${number(to)}`),
+        ' events',
       ],
     };
   });
@@ -165,9 +164,11 @@ export async function aggregatePage() {
     note('Since the full rollout of the modern leaderboards on August 30, 2022.'),
     heading('Events Played'),
     note(
-      'How many events each player has played, for everyone with at least one. Only the ',
+      'How many of the ',
       figure(number(data.eventsPlayed.events)),
-      ' events with every player’s result are counted, so the missing results of 2025 and early 2026 do not make anyone look less active.',
+      ' events with complete results each player has played, for everyone with at least one. Another ',
+      figure(number(site.events.filter((event) => event.status === 'archived').length)),
+      ' events, mostly from 2025 and early 2026, are missing players and are not counted, so the real numbers are higher for anyone who played in them.',
     ),
     eventsPlayedChart(data.eventsPlayed),
     heading('Player Retention'),

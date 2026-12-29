@@ -100,12 +100,14 @@ def load_events(
         SELECT lteKey, lteGuid, lteName, lteDateFrom, lteDateTo, ingestMethod,
                ingestProcessStatus, ingestProcessDateFinish,
                ingestEnrichmentStatus, ingestEnrichmentDateFinish, maximumYear,
-               ingestProcessStatus = 'complete'
-               AND ingestMethod NOT IN ('csvOldSchema', 'missingArchived')
-               AND EXISTS (
+               -- With AND, older versions of SQLite would look for a place among all
+               -- results of these events, which have none
+               CASE WHEN ingestProcessStatus = 'complete'
+                   AND ingestMethod NOT IN ('csvOldSchema', 'missingArchived')
+               THEN EXISTS (
                    SELECT 1 FROM lte_player
                    WHERE lte_player.lteKey = lte.lteKey AND segmentPosition IS NOT NULL
-               ) AS hasPlaces
+               ) END AS hasPlaces
         FROM lte LEFT JOIN lte_trophy_maximum USING (lteKey)
         ORDER BY lteKey
         """

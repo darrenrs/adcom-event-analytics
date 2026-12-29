@@ -297,6 +297,30 @@ class AnalyticsTests(unittest.TestCase):
         states = [event.state for event in load_events(self.connection, {})]
         self.assertEqual(states, ["complete", "processing", "none", None, None, None])
 
+    def test_results_without_places_are_not_searched_for_them(self) -> None:
+        # The import service does this every minute. Older versions of SQLite, like the
+        # one in the Docker image, read every such result if the query lets them
+        def steps() -> int:
+            count = 0
+
+            def step() -> None:
+                nonlocal count
+                count += 1
+
+            self.connection.set_progress_handler(step, 1)
+            load_events(self.connection, {})
+            self.connection.set_progress_handler(None, 0)
+            return count
+
+        self.add_events(1)
+        with_places = steps()
+        self.connection.execute("UPDATE lte SET ingestMethod = 'csvOldSchema' WHERE lteKey = 1")
+        self.connection.execute(
+            "UPDATE lte_player SET segmentPosition = NULL, segmentPlayerCount = NULL"
+        )
+        self.connection.commit()
+        self.assertLessEqual(steps(), with_places)
+
     def test_the_archive_opens_with_and_without_another_program(self) -> None:
         for expected in (True, False):
             self.assertEqual(Path(f"{self.archive_path}-wal").exists(), expected)
